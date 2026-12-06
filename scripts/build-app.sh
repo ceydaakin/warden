@@ -25,6 +25,8 @@ SWIFT_ARGS=(--package-path "$ROOT/app" -c release --arch arm64 --arch x86_64)
 swift build "${SWIFT_ARGS[@]}"
 cp "$(swift build "${SWIFT_ARGS[@]}" --show-bin-path)/WardenBar" "$APP/Contents/MacOS/Warden"
 
+cp "$ROOT/app/Icon/Warden.icns" "$APP/Contents/Resources/Warden.icns"
+
 PLIST_VERSION="${VERSION#v}"
 cat > "$APP/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -35,6 +37,7 @@ cat > "$APP/Contents/Info.plist" <<EOF
   <key>CFBundleDisplayName</key><string>Warden</string>
   <key>CFBundleIdentifier</key><string>io.github.ceydaakin.warden.app</string>
   <key>CFBundleExecutable</key><string>Warden</string>
+  <key>CFBundleIconFile</key><string>Warden</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$PLIST_VERSION</string>
   <key>CFBundleVersion</key><string>$PLIST_VERSION</string>
