@@ -76,18 +76,21 @@ func (h *Host) ClaudeTmp() string {
 	return filepath.Join("/private/tmp", "claude-"+strconv.Itoa(h.UID))
 }
 
+// maxLinkedFiles caps how many hard-linked files DirSize tracks (~80 B each),
+// so a huge pnpm store or conda cache cannot blow up the scan's memory.
+// Past the cap, further hard-linked files count as not freeable.
+var maxLinkedFiles = 1 << 20
+
 // DirSize sums the size of the regular files that deleting path would free.
 // A hard-linked file counts only when all its links are inside path: conda and
-// pnpm share most of their cache with environments that way (2026-12-11:
-// conda showed 9.7 GB, only 1.6 GB was freeable). Unreadable entries are
-// skipped: a size is an estimate shown to the user, not a guard.
+// pnpm can share most of their cache with environments that way (2026-12-11:
+// conda showed 9.7 GB, only 1.6 GB was freeable). APFS clones are not seen
+// (README, Open). Unreadable entries are skipped: a size is an estimate shown
+// to the user, not a guard.
 func DirSize(path string) int64 {
-	type linked struct {
-		size        int64
-		nlink, seen uint64
-	}
+	type inode struct{ dev, ino uint64 }
 	var total int64
-	shared := map[uint64]*linked{}
+	left := map[inode]uint64{} // links not yet seen inside path
 	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
@@ -107,18 +110,21 @@ func DirSize(path string) int64 {
 			total += info.Size()
 			return nil
 		}
-		l := shared[st.Ino]
-		if l == nil {
-			l = &linked{size: info.Size(), nlink: uint64(st.Nlink)}
-			shared[st.Ino] = l
+		k := inode{uint64(st.Dev), st.Ino}
+		n, seen := left[k]
+		if !seen {
+			if len(left) >= maxLinkedFiles {
+				return nil
+			}
+			n = uint64(st.Nlink)
 		}
-		l.seen++
+		if n--; n == 0 {
+			delete(left, k)
+			total += info.Size()
+		} else {
+			left[k] = n
+		}
 		return nil
 	})
-	for _, l := range shared {
-		if l.seen >= l.nlink {
-			total += l.size
-		}
-	}
 	return total
 }

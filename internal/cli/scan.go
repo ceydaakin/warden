@@ -36,11 +36,7 @@ func (a *App) scan(ctx context.Context, args []string) error {
 	if len(numbered) == 0 || !a.IsTTY {
 		return nil
 	}
-	var all int64
-	for _, f := range numbered {
-		all += f.Bytes
-	}
-	fmt.Fprintf(a.Out, "\nPick items to clean (e.g. 1,3-5 · a = all, %s · Enter = none): ", finding.HumanBytes(all))
+	fmt.Fprintf(a.Out, "\nPick items to clean (e.g. 1,3-5 · a = all, %s · Enter = none): ", finding.HumanBytes(sumBytes(numbered)))
 	line, _ := a.In.ReadString('\n')
 	picked, err := ParsePick(strings.TrimSpace(line), len(numbered))
 	if err != nil {
@@ -51,12 +47,10 @@ func (a *App) scan(ctx context.Context, args []string) error {
 		return nil
 	}
 	chosen := make([]finding.Finding, 0, len(picked))
-	var total int64
 	for _, i := range picked {
 		chosen = append(chosen, numbered[i-1])
-		total += numbered[i-1].Bytes
 	}
-	fmt.Fprintf(a.Out, "Clean %d items (%s)? [y/N] ", len(chosen), finding.HumanBytes(total))
+	fmt.Fprintf(a.Out, "Clean %d items (%s)? [y/N] ", len(chosen), finding.HumanBytes(sumBytes(chosen)))
 	ans, _ := a.In.ReadString('\n')
 	if ans = strings.ToLower(strings.TrimSpace(ans)); ans != "y" && ans != "yes" {
 		fmt.Fprintln(a.Out, "Nothing cleaned.")

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -82,21 +83,68 @@ func TestSummaryRecurring(t *testing.T) {
 	}
 }
 
-// --all takes every cleanable finding and nothing in use or kept.
-func TestChooseAll(t *testing.T) {
-	rep := detect.Report{Findings: []finding.Finding{
-		{ID: "a", Status: finding.Cleanable},
-		{ID: "b", Status: finding.InUse},
-		{ID: "c", Status: finding.Keep},
-		{ID: "d", Status: finding.Cleanable},
-	}}
-	var out bytes.Buffer
-	got := choose(&out, rep, nil, true)
-	if len(got) != 2 || got[0].ID != "a" || got[1].ID != "d" {
-		t.Fatalf("choose all = %+v", got)
+// cleanApp is an App whose deep scan finds one 200 MB npm cache that no
+// process holds; every other probe fails, which the scan tolerates.
+func cleanApp(t *testing.T, tty bool, in string) (*App, *bytes.Buffer, string) {
+	t.Helper()
+	home := t.TempDir()
+	cache := filepath.Join(home, ".npm", "_cacache")
+	if err := os.MkdirAll(cache, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	got = choose(&out, rep, []string{"b", "x"}, false)
-	if len(got) != 1 || got[0].ID != "b" {
-		t.Fatalf("choose by id = %+v", got)
+	r := &systest.Runner{Outputs: map[string]string{"lsof -n -P -w -u 501 -Fn": "p1\nn/x\n"}}
+	h := systest.Host(home, r, time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC))
+	h.DirSize = func(string) int64 { return 200 << 20 }
+	var out bytes.Buffer
+	app := &App{H: h, Paths: store.DefaultPaths(home), Out: &out, Err: &out, In: bufio.NewReader(strings.NewReader(in)), IsTTY: tty}
+	return app, &out, cache
+}
+
+// The flag guards of clean: both or neither is refused, and --all without a
+// terminal needs --yes. Nothing is deleted in any of these.
+func TestCleanRefuses(t *testing.T) {
+	for _, args := range [][]string{{}, {"--id", "x", "--all", "--yes"}, {"--all"}} {
+		app, _, cache := cleanApp(t, false, "")
+		if err := app.cleanCmd(context.Background(), args); err == nil {
+			t.Errorf("clean %v: want an error", args)
+		}
+		if _, err := os.Stat(cache); err != nil {
+			t.Errorf("clean %v deleted the cache", args)
+		}
+	}
+}
+
+// --all takes every cleanable finding and nothing in use or kept; --id still
+// picks one. Both checked as dry runs, then --all for real.
+func TestCleanAllAndByID(t *testing.T) {
+	rep := detect.Report{Findings: []finding.Finding{
+		{ID: "a", Status: finding.Cleanable}, {ID: "b", Status: finding.InUse},
+		{ID: "c", Status: finding.Keep}, {ID: "d", Status: finding.Cleanable},
+	}}
+	if got := cleanable(rep); len(got) != 2 || got[0].ID != "a" || got[1].ID != "d" {
+		t.Fatalf("cleanable = %+v", got)
+	}
+
+	app, out, cache := cleanApp(t, false, "")
+	id := finding.NewID(finding.Cache, cache)
+	if err := app.cleanCmd(context.Background(), []string{"--id", id, "--dry-run"}); err != nil || !strings.Contains(out.String(), "npm cache (would clean)") {
+		t.Fatalf("--id dry run: %v\n%s", err, out)
+	}
+	if err := app.cleanCmd(context.Background(), []string{"--all", "--yes"}); err != nil {
+		t.Fatalf("--all: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatal("--all --yes left the cache")
+	}
+}
+
+// The interactive prompt shows what "a = all" would free.
+func TestScanPromptShowsTotal(t *testing.T) {
+	app, out, _ := cleanApp(t, true, "\n")
+	if err := app.scan(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := "a = all, " + finding.HumanBytes(200<<20); !strings.Contains(out.String(), want) {
+		t.Fatalf("prompt lacks %q:\n%s", want, out)
 	}
 }

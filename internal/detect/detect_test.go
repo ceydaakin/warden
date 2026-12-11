@@ -226,7 +226,8 @@ func TestCacheFindingsNewCaches(t *testing.T) {
 	home := t.TempDir()
 	h := systest.Host(home, &systest.Runner{}, now)
 	h.DirSize = func(string) int64 { return 200 << 20 }
-	want := []string{"miniconda3/pkgs", "go/pkg/mod", ".cache/uv", "Library/Developer/Xcode/iOS DeviceSupport"}
+	t.Setenv("UV_LINK_MODE", "")
+	want := []string{"miniconda3/pkgs", "anaconda3/pkgs", "miniforge3/pkgs", "go/pkg/mod", ".cache/uv", "Library/Developer/Xcode/iOS DeviceSupport"}
 	for _, rel := range want {
 		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
 			t.Fatal(err)
@@ -235,10 +236,67 @@ func TestCacheFindingsNewCaches(t *testing.T) {
 	got := map[string]bool{}
 	for _, f := range cacheFindings(h, &OpenFiles{}, nil) {
 		got[f.Target] = f.Status == finding.Cleanable && f.Action == finding.Delete
+		if f.Title == "iOS DeviceSupport" && !strings.Contains(f.Reason, "iPhone is next connected") {
+			t.Errorf("DeviceSupport reason = %q", f.Reason)
+		}
 	}
 	for _, rel := range want {
 		if !got[filepath.Join(home, rel)] {
 			t.Errorf("%s not offered as a cleanable cache (got %v)", rel, got)
 		}
+	}
+}
+
+// A cache that environments symlink into is kept, never offered: conda
+// softlinked records, or uv in symlink mode (env var or uv.toml).
+func TestLinkedCachesAreKept(t *testing.T) {
+	status := func(t *testing.T, home, rel string) finding.Status {
+		t.Helper()
+		h := systest.Host(home, &systest.Runner{}, now)
+		h.DirSize = func(string) int64 { return 200 << 20 }
+		for _, f := range cacheFindings(h, &OpenFiles{}, nil) {
+			if f.Target == filepath.Join(home, rel) {
+				return f.Status
+			}
+		}
+		t.Fatalf("%s not found", rel)
+		return ""
+	}
+	write := func(t *testing.T, p, body string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	home := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, "miniconda3", "pkgs"), 0o755)
+	write(t, filepath.Join(home, "miniconda3", "envs", "a", "conda-meta", "zlib.json"), `{"link":{"source":"x","type":1}}`)
+	if got := status(t, home, "miniconda3/pkgs"); got != finding.Cleanable {
+		t.Fatalf("hard-linked conda: %s, want cleanable", got)
+	}
+	write(t, filepath.Join(home, "miniconda3", "envs", "b", "conda-meta", "numpy.json"), `{"link":{"source":"x","type":2}}`)
+	if got := status(t, home, "miniconda3/pkgs"); got != finding.Keep {
+		t.Fatalf("softlinked conda: %s, want keep", got)
+	}
+
+	home = t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	_ = os.MkdirAll(filepath.Join(home, ".cache", "uv"), 0o755)
+	t.Setenv("UV_LINK_MODE", "symlink")
+	if got := status(t, home, ".cache/uv"); got != finding.Keep {
+		t.Fatalf("UV_LINK_MODE=symlink: %s, want keep", got)
+	}
+	os.Unsetenv("UV_LINK_MODE")
+	write(t, filepath.Join(home, "cfg", "uv", "uv.toml"), "# uv\nlink-mode = \"symlink\"  # shared\n[pip]\n")
+	if got := status(t, home, ".cache/uv"); got != finding.Keep {
+		t.Fatalf("uv.toml symlink: %s, want keep", got)
+	}
+	write(t, filepath.Join(home, "cfg", "uv", "uv.toml"), "[pip]\nlink-mode = \"symlink\"\n")
+	if got := status(t, home, ".cache/uv"); got != finding.Cleanable {
+		t.Fatalf("link-mode under [pip] is not top-level: %s, want cleanable", got)
 	}
 }

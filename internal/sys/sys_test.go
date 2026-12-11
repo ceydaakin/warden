@@ -44,3 +44,36 @@ func TestDirSizeCountsLinksThatStayInside(t *testing.T) {
 		t.Fatalf("DirSize = %d, want 3000", got)
 	}
 }
+
+// Past the cap, hard-linked files are not tracked and count as not freeable,
+// so memory stays bounded and the number stays conservative.
+func TestDirSizeLinkCap(t *testing.T) {
+	old := maxLinkedFiles
+	maxLinkedFiles = 1
+	defer func() { maxLinkedFiles = old }()
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// "a" links outside, so it fills the one slot for the whole walk.
+	a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+	for _, p := range []string{a, b} {
+		if err := os.WriteFile(p, make([]byte, 100), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(a, filepath.Join(root, "outside")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(b, filepath.Join(dir, "b2")); err != nil {
+		t.Fatal(err)
+	}
+	if got := DirSize(dir); got != 0 {
+		t.Fatalf("DirSize = %d, want 0 (b is past the cap)", got)
+	}
+	maxLinkedFiles = 2
+	if got := DirSize(dir); got != 100 {
+		t.Fatalf("DirSize = %d, want 100 with room for b", got)
+	}
+}

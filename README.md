@@ -86,6 +86,19 @@ It also reports load, swap and free disk, and warns when they are out of line.
 - **Everything is logged** to `~/Library/Logs/warden/operations.jsonl`
   (`warden history`). Worktree backups go to
   `~/Library/Application Support/warden/backups/`.
+- **Shared caches stay.** A conda `pkgs` folder that an environment softlinks
+  into, or a uv cache in `link-mode = symlink` (`UV_LINK_MODE` or `uv.toml`),
+  is shown as kept: deleting it would break those environments.
+- **Sizes are what a delete frees.** A hard-linked file counts only when all
+  its links are inside the folder.
+
+Open:
+- APFS clones (uv's default on macOS, pnpm's first choice) are not detected,
+  so those caches can show more than a delete frees.
+- A project's own `pyproject.toml` can set uv's `link-mode`; only the
+  environment variable and the user and system `uv.toml` are checked.
+- Worktree backups cover untracked files but not ignored ones (`.env`,
+  files in `.git/info/exclude`), which `git worktree remove` deletes.
 
 ## The background watcher
 

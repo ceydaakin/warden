@@ -2,6 +2,8 @@ package act
 
 import (
 	"context"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -155,18 +157,42 @@ func (a *Actor) ownDescendants(ctx context.Context, pid int) []int {
 	return tree
 }
 
-// removeAll deletes a folder even when it holds read-only folders, as Go's
-// module cache does (0555 on purpose). Owner write is added first.
+// removeAll deletes a folder. Go's module cache is read-only on purpose (0555
+// folders), so on a permission error owner write is added and it tries again.
 func removeAll(p string) error {
-	_ = filepath.WalkDir(p, func(q string, d os.DirEntry, err error) error {
-		if err == nil && d.IsDir() && d.Type()&os.ModeSymlink == 0 {
-			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o200 == 0 {
-				_ = os.Chmod(q, info.Mode().Perm()|0o200)
-			}
+	err := os.RemoveAll(p)
+	if err == nil || !errors.Is(err, fs.ErrPermission) {
+		return err
+	}
+	if err := makeDirsWritable(p); err != nil {
+		return err
+	}
+	return os.RemoveAll(p)
+}
+
+// makeDirsWritable adds owner write to every folder under p. It works through
+// an os.Root, so a folder swapped for a symlink during the walk cannot lead a
+// chmod outside p (review 2026-12-11: a path-based walk could).
+func makeDirsWritable(p string) error {
+	root, err := os.OpenRoot(p)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return nil
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return nil
+		}
+		defer f.Close()
+		if info, err := f.Stat(); err == nil && info.IsDir() && info.Mode().Perm()&0o200 == 0 {
+			_ = f.Chmod(info.Mode().Perm() | 0o200)
 		}
 		return nil
 	})
-	return os.RemoveAll(p)
 }
 
 func (a *Actor) trash(ctx context.Context, p string) error {
