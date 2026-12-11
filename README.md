@@ -97,6 +97,9 @@ Open:
   so those caches can show more than a delete frees.
 - A project's own `pyproject.toml` can set uv's `link-mode`; only the
   environment variable and the user and system `uv.toml` are checked.
+- `UV_LINK_MODE` is read from warden's own environment. The menu bar app and
+  the watcher do not see variables set in your shell profile, so set
+  `link-mode` in `uv.toml` for those to keep a symlinked uv cache.
 - Worktree backups cover untracked files but not ignored ones (`.env`,
   files in `.git/info/exclude`), which `git worktree remove` deletes.
 

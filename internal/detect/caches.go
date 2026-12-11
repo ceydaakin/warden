@@ -62,7 +62,7 @@ func cacheFindings(h *sys.Host, of *OpenFiles, ofErr error) []finding.Finding {
 			Action:    finding.Delete,
 			Signature: "cache:" + c.Name,
 		}
-		if why := linkedReason(c, p); why != "" {
+		if why := linkedReason(h.Home, c, p); why != "" {
 			f.Status, f.Reason = finding.Keep, why
 		} else if held, pid := holds(of, ofErr, p); held {
 			f.Status, f.Reason = finding.InUse, inUseReason(pid, ofErr)

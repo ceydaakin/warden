@@ -283,7 +283,23 @@ func TestLinkedCachesAreKept(t *testing.T) {
 		t.Fatalf("softlinked conda: %s, want keep", got)
 	}
 
+	// An env made with --prefix outside miniconda3, listed by conda.
 	home = t.TempDir()
+	_ = os.MkdirAll(filepath.Join(home, "miniconda3", "pkgs"), 0o755)
+	elsewhere := filepath.Join(home, "proj", "env")
+	write(t, filepath.Join(elsewhere, "conda-meta", "zlib.json"), `{"link":{"source":"x","type":2}}`)
+	if got := status(t, home, "miniconda3/pkgs"); got != finding.Cleanable {
+		t.Fatalf("unlisted prefix env: %s, want cleanable", got)
+	}
+	write(t, filepath.Join(home, ".conda", "environments.txt"), home+"/miniconda3\n"+elsewhere+"\n")
+	if got := status(t, home, "miniconda3/pkgs"); got != finding.Keep {
+		t.Fatalf("softlinked --prefix env: %s, want keep", got)
+	}
+
+	home = t.TempDir()
+	old := uvSystemConfig
+	uvSystemConfig = filepath.Join(home, "no-such-uv.toml")
+	defer func() { uvSystemConfig = old }()
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
 	_ = os.MkdirAll(filepath.Join(home, ".cache", "uv"), 0o755)
 	t.Setenv("UV_LINK_MODE", "symlink")

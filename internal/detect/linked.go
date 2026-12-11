@@ -14,10 +14,10 @@ import (
 // file's link count at 1, so the size check cannot see it. conda clean skips
 // such package folders (get_softlinked_package_dirs) and uv's docs say
 // clearing the cache in symlink mode breaks every installed package.
-func linkedReason(c CacheDir, p string) string {
+func linkedReason(home string, c CacheDir, p string) string {
 	switch c.Name {
 	case "conda package cache":
-		if condaSoftlinked(filepath.Dir(p)) {
+		if condaSoftlinked(home, filepath.Dir(p)) {
 			return "environments are symlinked into it (conda softlinks), so deleting it would break them"
 		}
 	case "uv cache":
@@ -31,12 +31,21 @@ func linkedReason(c CacheDir, p string) string {
 // condaLinkSoftlink is conda's LinkType.softlink in conda-meta records.
 const condaLinkSoftlink = 2
 
-// condaSoftlinked reports whether the base environment or any env under root
-// has a package record linked by softlink.
-func condaSoftlinked(root string) bool {
+// condaSoftlinked reports whether any known environment has a package record
+// linked by softlink: the base env, envs under root, and every prefix conda
+// lists in ~/.conda/environments.txt (envs made with --prefix live elsewhere).
+func condaSoftlinked(home, root string) bool {
 	metas := []string{filepath.Join(root, "conda-meta")}
 	envs, _ := filepath.Glob(filepath.Join(root, "envs", "*", "conda-meta"))
-	for _, dir := range append(metas, envs...) {
+	metas = append(metas, envs...)
+	if b, err := os.ReadFile(filepath.Join(home, ".conda", "environments.txt")); err == nil {
+		for _, prefix := range strings.Split(string(b), "\n") {
+			if prefix = strings.TrimSpace(prefix); filepath.IsAbs(prefix) {
+				metas = append(metas, filepath.Join(prefix, "conda-meta"))
+			}
+		}
+	}
+	for _, dir := range metas {
 		records, _ := filepath.Glob(filepath.Join(dir, "*.json"))
 		for _, r := range records {
 			b, err := os.ReadFile(r)
@@ -56,6 +65,9 @@ func condaSoftlinked(root string) bool {
 	return false
 }
 
+// uvSystemConfig is uv's system-wide config; tests point it elsewhere.
+var uvSystemConfig = "/etc/uv/uv.toml"
+
 // uvSymlinkMode reads UV_LINK_MODE, then the user and system uv.toml. A
 // project's own pyproject.toml can also set it; that is not checked (README).
 func uvSymlinkMode() bool {
@@ -67,7 +79,7 @@ func uvSymlinkMode() bool {
 		home, _ := os.UserHomeDir()
 		cfg = filepath.Join(home, ".config")
 	}
-	for _, f := range []string{filepath.Join(cfg, "uv", "uv.toml"), "/etc/uv/uv.toml"} {
+	for _, f := range []string{filepath.Join(cfg, "uv", "uv.toml"), uvSystemConfig} {
 		if uvTomlLinkMode(f) == "symlink" {
 			return true
 		}
