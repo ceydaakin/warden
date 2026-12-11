@@ -53,7 +53,7 @@ const usage = `warden: a Mac cleaner that knows what is running.
 
   warden                 scan, then pick what to clean
   warden scan [--json] [--fast]
-  warden clean --id a1b2c3d4[,...] [--yes] [--dry-run]
+  warden clean --id a1b2c3d4[,...] | --all [--yes] [--dry-run]
   warden history [--json]
   warden watch           one background check (run by launchd)
   warden watch install | uninstall | status

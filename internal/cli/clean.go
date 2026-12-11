@@ -5,6 +5,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 
 	"github.com/ceydaakin/warden/internal/detect"
 	"github.com/ceydaakin/warden/internal/finding"
@@ -18,26 +19,21 @@ func (a *App) cleanCmd(ctx context.Context, args []string) error {
 	ids := fs.String("id", "", "comma-separated finding ids from `warden scan --json`")
 	yes := fs.Bool("yes", false, "do not ask for confirmation")
 	dry := fs.Bool("dry-run", false, "show what would happen, change nothing")
+	all := fs.Bool("all", false, "clean every finding that can be cleaned")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	want := splitIDs(*ids)
-	if len(want) == 0 {
-		return errors.New("clean needs --id")
+	switch {
+	case len(want) > 0 && *all:
+		return errors.New("use --id or --all, not both")
+	case len(want) == 0 && !*all:
+		return errors.New("clean needs --id or --all")
 	}
 	rep := a.deepScan(ctx)
-	byID := map[string]finding.Finding{}
-	for _, f := range rep.Findings {
-		byID[f.ID] = f
-	}
-	var chosen []finding.Finding
-	for _, id := range want {
-		f, ok := byID[id]
-		if !ok {
-			fmt.Fprintf(a.Out, "%s: no longer found, skipped\n", id)
-			continue
-		}
-		chosen = append(chosen, f)
+	chosen := cleanable(rep)
+	if !*all {
+		chosen = byIDs(a.Out, rep, want)
 	}
 	if len(chosen) == 0 {
 		return nil
@@ -57,6 +53,44 @@ func (a *App) cleanCmd(ctx context.Context, args []string) error {
 		}
 	}
 	return a.clean(ctx, chosen, *dry)
+}
+
+// cleanable is every finding of a fresh scan that may be cleaned.
+func cleanable(rep detect.Report) []finding.Finding {
+	var out []finding.Finding
+	for _, f := range rep.Findings {
+		if f.Status == finding.Cleanable {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// byIDs picks the asked ids from a fresh scan; an id the scan no longer has
+// is reported and skipped.
+func byIDs(w io.Writer, rep detect.Report, want []string) []finding.Finding {
+	byID := map[string]finding.Finding{}
+	for _, f := range rep.Findings {
+		byID[f.ID] = f
+	}
+	var out []finding.Finding
+	for _, id := range want {
+		f, ok := byID[id]
+		if !ok {
+			fmt.Fprintf(w, "%s: no longer found, skipped\n", id)
+			continue
+		}
+		out = append(out, f)
+	}
+	return out
+}
+
+func sumBytes(fs []finding.Finding) int64 {
+	var n int64
+	for _, f := range fs {
+		n += f.Bytes
+	}
+	return n
 }
 
 // clean applies findings with a fresh open-file list and logs every result.

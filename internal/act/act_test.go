@@ -223,3 +223,49 @@ func TestWorktreeRemoveRealGit(t *testing.T) {
 	// The main repo itself is never a removal target.
 	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.WorktreeRemove, Target: main}, of, nil))
 }
+
+// Go's module cache is read-only on purpose (0555 folders), so a plain
+// RemoveAll fails on it. Found 2026-12-11: 7 GB that warden could not offer.
+func TestDeleteReadOnlyGoModCache(t *testing.T) {
+	a, home := newActor(t, &systest.Runner{})
+	mod := mkdir(t, filepath.Join(home, "go", "pkg", "mod", "example.com", "m@v1.0.0"))
+	for _, d := range []string{mod, filepath.Dir(mod), filepath.Dir(filepath.Dir(mod))} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := filepath.Join(home, "go", "pkg", "mod")
+	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", home).Run() })
+	r := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: target}, emptyOpenFiles(t), nil)
+	if !r.OK {
+		t.Fatalf("read-only cache delete failed: %+v", r)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("go module cache still there")
+	}
+}
+
+// makeDirsWritable never reaches outside the cache through a symlink.
+func TestMakeDirsWritableStaysInside(t *testing.T) {
+	root := t.TempDir()
+	outside := mkdir(t, filepath.Join(root, "outside"))
+	cache := mkdir(t, filepath.Join(root, "cache", "sub"))
+	if err := os.Symlink(outside, filepath.Join(cache, "link")); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{outside, cache} {
+		if err := os.Chmod(d, 0o555); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", root).Run() })
+	if err := makeDirsWritable(filepath.Join(root, "cache")); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(outside); st.Mode().Perm() != 0o555 {
+		t.Fatalf("outside folder became %v", st.Mode().Perm())
+	}
+	if st, _ := os.Stat(cache); st.Mode().Perm()&0o200 == 0 {
+		t.Fatal("cache folder not made writable")
+	}
+}
