@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -75,10 +76,18 @@ func (h *Host) ClaudeTmp() string {
 	return filepath.Join("/private/tmp", "claude-"+strconv.Itoa(h.UID))
 }
 
-// DirSize sums the allocated size of regular files under path. Unreadable
-// entries are skipped: a size is an estimate shown to the user, not a guard.
+// DirSize sums the size of the regular files that deleting path would free.
+// A hard-linked file counts only when all its links are inside path: conda and
+// pnpm share most of their cache with environments that way (2026-12-11:
+// conda showed 9.7 GB, only 1.6 GB was freeable). Unreadable entries are
+// skipped: a size is an estimate shown to the user, not a guard.
 func DirSize(path string) int64 {
+	type linked struct {
+		size        int64
+		nlink, seen uint64
+	}
 	var total int64
+	shared := map[uint64]*linked{}
 	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
@@ -86,12 +95,30 @@ func DirSize(path string) int64 {
 			}
 			return nil
 		}
-		if d.Type().IsRegular() {
-			if info, err := d.Info(); err == nil {
-				total += info.Size()
-			}
+		if !d.Type().IsRegular() {
+			return nil
 		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		st, ok := info.Sys().(*syscall.Stat_t)
+		if !ok || st.Nlink <= 1 {
+			total += info.Size()
+			return nil
+		}
+		l := shared[st.Ino]
+		if l == nil {
+			l = &linked{size: info.Size(), nlink: uint64(st.Nlink)}
+			shared[st.Ino] = l
+		}
+		l.seen++
 		return nil
 	})
+	for _, l := range shared {
+		if l.seen >= l.nlink {
+			total += l.size
+		}
+	}
 	return total
 }

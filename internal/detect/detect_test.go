@@ -220,3 +220,25 @@ func TestScratchRules(t *testing.T) {
 		}
 	}
 }
+
+// Each cache added on 2026-12-11 (missed by the first real cleanup) is found.
+func TestCacheFindingsNewCaches(t *testing.T) {
+	home := t.TempDir()
+	h := systest.Host(home, &systest.Runner{}, now)
+	h.DirSize = func(string) int64 { return 200 << 20 }
+	want := []string{"miniconda3/pkgs", "go/pkg/mod", ".cache/uv", "Library/Developer/Xcode/iOS DeviceSupport"}
+	for _, rel := range want {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]bool{}
+	for _, f := range cacheFindings(h, &OpenFiles{}, nil) {
+		got[f.Target] = f.Status == finding.Cleanable && f.Action == finding.Delete
+	}
+	for _, rel := range want {
+		if !got[filepath.Join(home, rel)] {
+			t.Errorf("%s not offered as a cleanable cache (got %v)", rel, got)
+		}
+	}
+}

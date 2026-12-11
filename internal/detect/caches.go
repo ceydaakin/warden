@@ -10,20 +10,28 @@ import (
 
 // CacheDir is a developer cache that its tool rebuilds on the next run, so
 // deleting it costs time, never data. Paths are relative to the home folder.
-type CacheDir struct{ Name, Rel string }
+// Reason overrides the default "rebuilt on the next build" text.
+type CacheDir struct{ Name, Rel, Reason string }
 
 var CacheDirs = []CacheDir{
-	{"npm cache", ".npm/_cacache"},
-	{"Gradle caches", ".gradle/caches"},
-	{"Xcode DerivedData", "Library/Developer/Xcode/DerivedData"},
-	{"Simulator caches", "Library/Developer/CoreSimulator/Caches"},
-	{"CocoaPods cache", "Library/Caches/CocoaPods"},
-	{"Homebrew downloads", "Library/Caches/Homebrew"},
-	{"pip cache", "Library/Caches/pip"},
-	{"Yarn cache", "Library/Caches/Yarn"},
-	{"Go build cache", "Library/Caches/go-build"},
-	{"Bun cache", ".bun/install/cache"},
-	{"pnpm store", "Library/pnpm/store"},
+	{"npm cache", ".npm/_cacache", ""},
+	{"Gradle caches", ".gradle/caches", ""},
+	{"Xcode DerivedData", "Library/Developer/Xcode/DerivedData", ""},
+	{"Simulator caches", "Library/Developer/CoreSimulator/Caches", ""},
+	{"CocoaPods cache", "Library/Caches/CocoaPods", ""},
+	{"Homebrew downloads", "Library/Caches/Homebrew", ""},
+	{"pip cache", "Library/Caches/pip", ""},
+	{"Yarn cache", "Library/Caches/Yarn", ""},
+	{"Go build cache", "Library/Caches/go-build", ""},
+	{"Bun cache", ".bun/install/cache", ""},
+	{"pnpm store", "Library/pnpm/store", ""},
+	// Added 2026-12-11: missed by the first real cleanup (about 14 GB freeable here).
+	{"conda package cache", "miniconda3/pkgs", ""},
+	{"conda package cache", "anaconda3/pkgs", ""},
+	{"conda package cache", "miniforge3/pkgs", ""},
+	{"Go module cache", "go/pkg/mod", ""},
+	{"uv cache", ".cache/uv", ""},
+	{"iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", "Xcode copies it again when an iPhone is next connected"},
 }
 
 const cacheMinBytes = 100 << 20
@@ -39,11 +47,15 @@ func cacheFindings(h *sys.Host, of *OpenFiles, ofErr error) []finding.Finding {
 		if size < cacheMinBytes {
 			continue
 		}
+		reason := c.Reason
+		if reason == "" {
+			reason = "rebuilt automatically on the next build"
+		}
 		f := finding.Finding{
 			ID:        finding.NewID(finding.Cache, p),
 			Kind:      finding.Cache,
 			Title:     c.Name,
-			Reason:    "rebuilt automatically on the next build",
+			Reason:    reason,
 			Target:    p,
 			Bytes:     size,
 			Status:    finding.Cleanable,

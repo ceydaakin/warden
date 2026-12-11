@@ -36,7 +36,11 @@ func (a *App) scan(ctx context.Context, args []string) error {
 	if len(numbered) == 0 || !a.IsTTY {
 		return nil
 	}
-	fmt.Fprint(a.Out, "\nPick items to clean (e.g. 1,3-5 · a = all · Enter = none): ")
+	var all int64
+	for _, f := range numbered {
+		all += f.Bytes
+	}
+	fmt.Fprintf(a.Out, "\nPick items to clean (e.g. 1,3-5 · a = all, %s · Enter = none): ", finding.HumanBytes(all))
 	line, _ := a.In.ReadString('\n')
 	picked, err := ParsePick(strings.TrimSpace(line), len(numbered))
 	if err != nil {

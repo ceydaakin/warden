@@ -81,3 +81,22 @@ func TestSummaryRecurring(t *testing.T) {
 		t.Fatalf("body %q", body)
 	}
 }
+
+// --all takes every cleanable finding and nothing in use or kept.
+func TestChooseAll(t *testing.T) {
+	rep := detect.Report{Findings: []finding.Finding{
+		{ID: "a", Status: finding.Cleanable},
+		{ID: "b", Status: finding.InUse},
+		{ID: "c", Status: finding.Keep},
+		{ID: "d", Status: finding.Cleanable},
+	}}
+	var out bytes.Buffer
+	got := choose(&out, rep, nil, true)
+	if len(got) != 2 || got[0].ID != "a" || got[1].ID != "d" {
+		t.Fatalf("choose all = %+v", got)
+	}
+	got = choose(&out, rep, []string{"b", "x"}, false)
+	if len(got) != 1 || got[0].ID != "b" {
+		t.Fatalf("choose by id = %+v", got)
+	}
+}

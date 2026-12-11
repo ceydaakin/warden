@@ -33,6 +33,7 @@ From source: `go install github.com/ceydaakin/warden/cmd/warden@latest`.
 warden                  # scan, then pick what to clean
 warden scan --json      # machine-readable report
 warden clean --id 3f2a91c0,77b0e1d2 [--dry-run] [--yes]
+warden clean --all [--dry-run] [--yes]   # everything under "Can be cleaned"
 warden history          # everything warden has done
 warden watch install    # background check every 15 minutes
 warden watch status
@@ -67,7 +68,7 @@ Pick items to clean (e.g. 1,3-5 · a = all · Enter = none):
 | Docker containers named `*test*`, `*e2e*`, `*tmp*` | running over 24 hours | `docker stop` (never removed) |
 | Claude Code temp folders (`/private/tmp/claude-<uid>`) | idle 12 hours and no process holds a file in them | moved to the Trash |
 | Git worktrees in `~/GitHub`, `~/Developer`, `~/src`, `~/code`, `~/projects` (or `$WARDEN_ROOTS`) | every commit is on the remote, idle 3 days, and the PR is merged, closed or stale | uncommitted changes backed up, then `git worktree remove` (the branch stays) |
-| Developer caches (npm, Gradle, Xcode DerivedData, CocoaPods, Homebrew, pip, Yarn, Go, Bun, pnpm) | over 100 MB and not in use | deleted (each tool rebuilds it) |
+| Developer caches (npm, Gradle, Xcode DerivedData, iOS DeviceSupport, CocoaPods, Homebrew, pip, Yarn, Go build and module caches, Bun, pnpm, conda pkgs, uv) | over 100 MB freeable and not in use | deleted (each tool rebuilds it) |
 
 It also reports load, swap and free disk, and warns when they are out of line.
 

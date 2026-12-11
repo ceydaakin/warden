@@ -79,7 +79,7 @@ func (a *Actor) apply(ctx context.Context, f finding.Finding, of *detect.OpenFil
 			if a.DryRun {
 				return "", nil
 			}
-			return "", os.RemoveAll(f.Target)
+			return "", removeAll(f.Target)
 		case finding.Trash:
 			if a.DryRun {
 				return "", nil
@@ -153,6 +153,20 @@ func (a *Actor) ownDescendants(ctx context.Context, pid int) []int {
 		tree = append(tree, next...)
 	}
 	return tree
+}
+
+// removeAll deletes a folder even when it holds read-only folders, as Go's
+// module cache does (0555 on purpose). Owner write is added first.
+func removeAll(p string) error {
+	_ = filepath.WalkDir(p, func(q string, d os.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Type()&os.ModeSymlink == 0 {
+			if info, err := d.Info(); err == nil && info.Mode().Perm()&0o200 == 0 {
+				_ = os.Chmod(q, info.Mode().Perm()|0o200)
+			}
+		}
+		return nil
+	})
+	return os.RemoveAll(p)
 }
 
 func (a *Actor) trash(ctx context.Context, p string) error {
