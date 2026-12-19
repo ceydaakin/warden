@@ -23,7 +23,7 @@ var ErrNoOpenFiles = errors.New("could not list open files")
 
 // maxOpenPaths caps how many open-file paths we keep. lsof for a busy user
 // lists tens of thousands of system libraries that warden never offers.
-const maxOpenPaths = 50_000
+var maxOpenPaths = 50_000
 
 // ReadOpenFiles runs lsof once for the current user. lsof exits non-zero when
 // some files are unreadable, so partial output is still used.
@@ -87,10 +87,14 @@ func (o *OpenFiles) Holds(path string) (bool, int) {
 // keepOpenPath drops OS and app-bundle files. Caches and worktrees live under
 // the home folder or /tmp; keeping /usr and /Applications only inflates RAM.
 func keepOpenPath(p string) bool {
+	// Drop OS libraries and app bundles. Keep /opt and /usr/local: a leftover
+	// worktree or $WARDEN_ROOTS can live there, and Holds must still see it.
 	for _, pre := range []string{
-		"/System/", "/usr/", "/bin/", "/sbin/", "/opt/",
-		"/Library/", "/Applications/", "/dev/",
+		"/System/", "/bin/", "/sbin/", "/dev/",
+		"/Library/", "/Applications/",
+		"/usr/lib/", "/usr/bin/", "/usr/sbin/", "/usr/libexec/", "/usr/share/",
 		"/private/var/db/", "/private/var/run/", "/private/var/log/",
+		"/opt/homebrew/",
 	} {
 		if p == strings.TrimSuffix(pre, "/") || strings.HasPrefix(p, pre) {
 			return false

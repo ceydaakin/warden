@@ -97,6 +97,25 @@ func TestDirSizeSkipsGitDir(t *testing.T) {
 	}
 }
 
+func TestDirSizeSkipsSpotlightDirs(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "keep"), make([]byte, 500), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{".Trash", ".Spotlight-V100", ".fseventsd", ".DocumentRevisions-V100"} {
+		p := filepath.Join(dir, name)
+		if err := os.Mkdir(p, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(p, "blob"), make([]byte, 4000), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := DirSize(dir); got != 500 {
+		t.Fatalf("DirSize = %d, want 500 (skipped indexer dirs)", got)
+	}
+}
+
 func TestDirSizeFileCap(t *testing.T) {
 	old := maxWalkFiles
 	maxWalkFiles = 1

@@ -263,12 +263,17 @@ func TestWorktreeRemoveNestedAndListed(t *testing.T) {
 
 	otherMain := filepath.Join(home, "other")
 	_ = os.MkdirAll(otherMain, 0o755)
+	otherRemote := filepath.Join(home, "other-remote.git")
+	run(home, "init", "-q", "--bare", "-b", "main", otherRemote)
 	run(otherMain, "init", "-q", "-b", "main")
+	run(otherMain, "remote", "add", "origin", otherRemote)
 	_ = os.WriteFile(filepath.Join(otherMain, "b.txt"), []byte("b\n"), 0o644)
 	run(otherMain, "add", ".")
 	run(otherMain, "commit", "-qm", "init")
+	run(otherMain, "push", "-q", "-u", "origin", "main")
 	stray := filepath.Join(home, "stray-wt")
 	run(otherMain, "worktree", "add", "-q", "-b", "feat/stray", stray)
+	run(stray, "push", "-q", "-u", "origin", "feat/stray")
 
 	of := emptyOpenFiles(t)
 	f := func(p string) finding.Finding {
@@ -280,7 +285,11 @@ func TestWorktreeRemoveNestedAndListed(t *testing.T) {
 	if res := a.Apply(context.Background(), f(outside), of, nil); !res.OK {
 		t.Fatalf("listed leftover: %+v", res)
 	}
-	mustRefuse(t, a.Apply(context.Background(), f(stray), of, nil))
+	res := a.Apply(context.Background(), f(stray), of, nil)
+	mustRefuse(t, res)
+	if !strings.Contains(res.Error, "project root") {
+		t.Fatalf("stray refuse = %q, want project-root allowlist", res.Error)
+	}
 	if _, err := os.Stat(stray); err != nil {
 		t.Fatal("unrelated worktree was removed")
 	}

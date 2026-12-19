@@ -217,11 +217,10 @@ func (a *Actor) removeWorktree(ctx context.Context, p string) (string, error) {
 	} else if r, err := git(p, "branch", "-r", "--contains", "HEAD"); err != nil || strings.TrimSpace(string(r)) == "" {
 		return "", refuse("%s has commits that are not on the remote", p)
 	}
-	common, err := git(p, "rev-parse", "--path-format=absolute", "--git-common-dir")
-	if err != nil {
+	main := detect.WorktreeMainRepo(ctx, a.H, p)
+	if main == "" {
 		return "", refuse("cannot find the main repository of %s", p)
 	}
-	main := filepath.Dir(strings.TrimSpace(string(common)))
 	if a.DryRun {
 		return "", nil
 	}

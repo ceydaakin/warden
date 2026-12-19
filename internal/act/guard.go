@@ -60,7 +60,7 @@ func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Act
 		}
 		return refuse("%s is not inside the Claude temp folder", p)
 	case finding.WorktreeRemove:
-		if st, err := os.Lstat(filepath.Join(p, ".git")); err != nil || !st.Mode().IsRegular() {
+		if !detect.IsLinkedWorktree(p) {
 			return refuse("%s is not a linked git worktree", p)
 		}
 		main := detect.WorktreeMainRepo(ctx, h, p)

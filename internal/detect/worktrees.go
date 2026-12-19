@@ -35,9 +35,24 @@ type worktreeInfo struct {
 	PRState            string // OPEN, MERGED, CLOSED or ""
 }
 
-func isLinkedWorktree(dir string) bool {
-	st, err := os.Lstat(filepath.Join(dir, ".git"))
-	return err == nil && st.Mode().IsRegular()
+// IsLinkedWorktree reports a git worktree gitfile, not a submodule.
+// Both are regular ".git" files; only worktrees point at .git/worktrees/.
+func IsLinkedWorktree(dir string) bool {
+	p := filepath.Join(dir, ".git")
+	st, err := os.Lstat(p)
+	if err != nil || !st.Mode().IsRegular() {
+		return false
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return false
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	rest, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(line)), "gitdir:")
+	if !ok {
+		return false
+	}
+	return strings.Contains(filepath.ToSlash(strings.TrimSpace(rest)), ".git/worktrees/")
 }
 
 func isGitCheckout(dir string) bool {
@@ -47,6 +62,12 @@ func isGitCheckout(dir string) bool {
 
 func underDir(p, base string) bool {
 	p, base = filepath.Clean(p), filepath.Clean(base)
+	if rp, err := filepath.EvalSymlinks(p); err == nil {
+		p = rp
+	}
+	if rb, err := filepath.EvalSymlinks(base); err == nil {
+		base = rb
+	}
 	return p == base || strings.HasPrefix(p, base+string(filepath.Separator))
 }
 
@@ -61,7 +82,7 @@ func worktreeDirs(ctx context.Context, h *sys.Host, roots []string) []string {
 			return
 		}
 		p = filepath.Clean(p)
-		if p == "." || p == "/" || seen[p] || !isLinkedWorktree(p) {
+		if p == "." || p == "/" || seen[p] || !IsLinkedWorktree(p) {
 			return
 		}
 		if h != nil && h.ClaudeTmp() != "" && underDir(p, h.ClaudeTmp()) {
@@ -100,12 +121,13 @@ func collectGit(dir string, depth int, add func(string), mains *[]string) {
 		if err != nil || st.Mode()&os.ModeSymlink != 0 {
 			continue
 		}
-		if isLinkedWorktree(p) {
+		if IsLinkedWorktree(p) {
 			add(p)
 			continue
 		}
 		if isGitCheckout(p) {
 			*mains = append(*mains, p)
+			continue // listedWorktrees finds this repo's worktrees; do not walk submodules
 		}
 		if depth > 1 {
 			collectGit(p, depth-1, add, mains)
@@ -140,11 +162,11 @@ func WorktreeMainRepo(ctx context.Context, h *sys.Host, dir string) string {
 	if err != nil {
 		return ""
 	}
-	common := strings.TrimSpace(string(out))
-	if common == "" {
+	common := filepath.Clean(strings.TrimSpace(string(out)))
+	if common == "" || filepath.Base(common) != ".git" {
 		return ""
 	}
-	return filepath.Clean(filepath.Dir(common))
+	return filepath.Dir(common)
 }
 
 func worktreeFindings(ctx context.Context, h *sys.Host, roots []string, of *OpenFiles, ofErr error) []finding.Finding {
