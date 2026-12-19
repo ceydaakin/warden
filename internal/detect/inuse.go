@@ -21,6 +21,10 @@ type OpenFiles struct {
 // path as possibly in use (fail closed), never as free.
 var ErrNoOpenFiles = errors.New("could not list open files")
 
+// maxOpenPaths caps how many open-file paths we keep. lsof for a busy user
+// lists tens of thousands of system libraries that warden never offers.
+const maxOpenPaths = 50_000
+
 // ReadOpenFiles runs lsof once for the current user. lsof exits non-zero when
 // some files are unreadable, so partial output is still used.
 func ReadOpenFiles(ctx context.Context, h *sys.Host) (*OpenFiles, error) {
@@ -48,7 +52,13 @@ func parseLsof(out []byte) *OpenFiles {
 				continue
 			}
 			p = filepath.Clean(strings.TrimSuffix(p, " (deleted)"))
+			if !keepOpenPath(p) {
+				continue
+			}
 			if _, seen := of.pids[p]; !seen {
+				if len(of.paths) >= maxOpenPaths {
+					continue
+				}
 				of.pids[p] = pid
 				of.paths = append(of.paths, p)
 			}
@@ -72,6 +82,21 @@ func (o *OpenFiles) Holds(path string) (bool, int) {
 		}
 	}
 	return false, 0
+}
+
+// keepOpenPath drops OS and app-bundle files. Caches and worktrees live under
+// the home folder or /tmp; keeping /usr and /Applications only inflates RAM.
+func keepOpenPath(p string) bool {
+	for _, pre := range []string{
+		"/System/", "/usr/", "/bin/", "/sbin/", "/opt/",
+		"/Library/", "/Applications/", "/dev/",
+		"/private/var/db/", "/private/var/run/", "/private/var/log/",
+	} {
+		if p == strings.TrimSuffix(pre, "/") || strings.HasPrefix(p, pre) {
+			return false
+		}
+	}
+	return true
 }
 
 func aliases(p string) []string {

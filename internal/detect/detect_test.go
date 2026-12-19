@@ -3,12 +3,14 @@ package detect
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/ceydaakin/warden/internal/finding"
+	"github.com/ceydaakin/warden/internal/sys"
 	"github.com/ceydaakin/warden/internal/systest"
 )
 
@@ -314,5 +316,134 @@ func TestLinkedCachesAreKept(t *testing.T) {
 	write(t, filepath.Join(home, "cfg", "uv", "uv.toml"), "[pip]\nlink-mode = \"symlink\"\n")
 	if got := status(t, home, ".cache/uv"); got != finding.Cleanable {
 		t.Fatalf("link-mode under [pip] is not top-level: %s, want cleanable", got)
+	}
+}
+
+func TestKeepOpenPath(t *testing.T) {
+	if keepOpenPath("/usr/lib/libSystem.B.dylib") {
+		t.Fatal("system path kept")
+	}
+	if keepOpenPath("/Applications/Safari.app/Contents/MacOS/Safari") {
+		t.Fatal("app path kept")
+	}
+	if !keepOpenPath("/Users/me/Library/Caches/go-build/x") {
+		t.Fatal("home cache dropped")
+	}
+	if !keepOpenPath("/private/tmp/git2-followup/x") {
+		t.Fatal("tmp worktree dropped")
+	}
+	if !keepOpenPath("/a/b") {
+		t.Fatal("test path dropped")
+	}
+}
+
+func TestParseLsofDropsSystemPaths(t *testing.T) {
+	of := parseLsof([]byte("p1\nn/usr/lib/x\np2\nn/Users/me/.npm/_npx/a\n"))
+	if got, _ := of.Holds("/usr/lib"); got {
+		t.Fatal("kept /usr")
+	}
+	if got, pid := of.Holds("/Users/me/.npm/_npx"); !got || pid != 2 {
+		t.Fatalf("Holds npm = %v %d", got, pid)
+	}
+}
+
+// Linked worktrees one folder deeper than the root were invisible, and Claude
+// scratch worktrees are owned by the scratch detector.
+func TestWorktreeDirsNested(t *testing.T) {
+	home := t.TempDir()
+	h := systest.Host(home, &systest.Runner{}, now)
+	root := filepath.Join(home, "GitHub")
+	nested := filepath.Join(root, "org", "feat")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(nested, ".git"), []byte("gitdir: ../app/.git/worktrees/feat\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scratch := filepath.Join(h.ClaudeTmp(), "s", "1", "wt")
+	if err := os.MkdirAll(scratch, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(scratch, ".git"), []byte("gitdir: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got := worktreeDirs(context.Background(), h, []string{root})
+	if len(got) != 1 || got[0] != nested {
+		t.Fatalf("worktreeDirs = %v, want only nested %s", got, nested)
+	}
+}
+
+func TestWorktreeDirsUsesGitList(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	home := t.TempDir()
+	root := filepath.Join(home, "GitHub")
+	main := filepath.Join(root, "app")
+	outside := filepath.Join(home, "tmp-wt")
+	h := systest.Host(home, &systest.Runner{Fallback: sys.Exec{}}, now)
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(main, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(main, "init", "-q", "-b", "main")
+	if err := os.WriteFile(filepath.Join(main, "a.txt"), []byte("a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(main, "add", ".")
+	run(main, "commit", "-qm", "init")
+	run(main, "worktree", "add", "-q", "-b", "feat/out", outside)
+	got := worktreeDirs(context.Background(), h, []string{root})
+	want, err := filepath.EvalSymlinks(outside)
+	if err != nil {
+		want = filepath.Clean(outside)
+	}
+	found := false
+	for _, p := range got {
+		gp, err := filepath.EvalSymlinks(p)
+		if err != nil {
+			gp = p
+		}
+		if gp == want {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("worktreeDirs = %v, want outside %s", got, want)
+	}
+}
+
+// Caches added 2026-12-19 after a scan on this machine missed ~9 GB.
+func TestCacheFindingsMissedCaches(t *testing.T) {
+	home := t.TempDir()
+	h := systest.Host(home, &systest.Runner{}, now)
+	h.DirSize = func(string) int64 { return 200 << 20 }
+	t.Setenv("UV_LINK_MODE", "")
+	want := []string{
+		".npm/_npx", ".gradle/wrapper", ".m2/repository", ".pub-cache",
+		"Library/Caches/ms-playwright", ".cache/huggingface", ".cocoapods/repos",
+		".cache/pip", ".cache/firebase",
+	}
+	for _, rel := range want {
+		if err := os.MkdirAll(filepath.Join(home, rel), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := map[string]bool{}
+	for _, f := range cacheFindings(h, &OpenFiles{}, nil) {
+		got[f.Target] = f.Status == finding.Cleanable && f.Action == finding.Delete
+	}
+	for _, rel := range want {
+		if !got[filepath.Join(home, rel)] {
+			t.Errorf("%s not offered as a cleanable cache (got %v)", rel, got)
+		}
 	}
 }

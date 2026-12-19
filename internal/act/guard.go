@@ -3,6 +3,7 @@
 package act
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -34,7 +35,7 @@ func resolve(p string) (string, error) {
 }
 
 // allowedPath is the allowlist per action. Anything not matched is refused.
-func allowedPath(h *sys.Host, roots []string, a finding.Action, p string) error {
+func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Action, p string) error {
 	if st, err := os.Lstat(p); err != nil {
 		return refuse("%s does not exist", p)
 	} else if st.Mode()&os.ModeSymlink != 0 {
@@ -59,16 +60,27 @@ func allowedPath(h *sys.Host, roots []string, a finding.Action, p string) error 
 		}
 		return refuse("%s is not inside the Claude temp folder", p)
 	case finding.WorktreeRemove:
+		if st, err := os.Lstat(filepath.Join(p, ".git")); err != nil || !st.Mode().IsRegular() {
+			return refuse("%s is not a linked git worktree", p)
+		}
+		main := detect.WorktreeMainRepo(ctx, h, p)
+		if main == "" {
+			return refuse("cannot find the main repository of %s", p)
+		}
+		mr, err := resolve(main)
+		if err != nil {
+			return err
+		}
 		for _, r := range roots {
 			rr, err := filepath.EvalSymlinks(r)
-			if err == nil && filepath.Dir(rp) == rr {
-				if st, err := os.Lstat(filepath.Join(rp, ".git")); err == nil && st.Mode().IsRegular() {
-					return nil
-				}
-				return refuse("%s is not a linked git worktree", p)
+			if err != nil {
+				continue
+			}
+			if mr == rr || strictlyUnder(mr, rr) {
+				return nil
 			}
 		}
-		return refuse("%s is not directly inside a project root", p)
+		return refuse("%s is not a worktree of a repo inside a project root", p)
 	}
 	return refuse("action %s does not take a path", a)
 }

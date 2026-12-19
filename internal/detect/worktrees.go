@@ -22,6 +22,8 @@ const (
 	worktreeMinIdle    = 3 * 24 * time.Hour
 	openPRStaleAfter   = 14 * 24 * time.Hour
 	worktreeConcurrent = 4
+	worktreeMax        = 150
+	worktreeScanDepth  = 2
 )
 
 type worktreeInfo struct {
@@ -33,23 +35,120 @@ type worktreeInfo struct {
 	PRState            string // OPEN, MERGED, CLOSED or ""
 }
 
-// worktreeDirs finds linked worktrees (".git" is a file) directly under roots.
-func worktreeDirs(roots []string) []string {
+func isLinkedWorktree(dir string) bool {
+	st, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && st.Mode().IsRegular()
+}
+
+func isGitCheckout(dir string) bool {
+	st, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil && st.IsDir()
+}
+
+func underDir(p, base string) bool {
+	p, base = filepath.Clean(p), filepath.Clean(base)
+	return p == base || strings.HasPrefix(p, base+string(filepath.Separator))
+}
+
+// worktreeDirs finds linked worktrees (".git" is a file) under roots, one or
+// two levels down, and any other worktree git itself lists for those repos.
+// That second source is what finds leftovers in /tmp and ~/.codex/worktrees.
+func worktreeDirs(ctx context.Context, h *sys.Host, roots []string) []string {
+	seen := map[string]bool{}
 	var dirs []string
+	add := func(p string) {
+		if len(dirs) >= worktreeMax {
+			return
+		}
+		p = filepath.Clean(p)
+		if p == "." || p == "/" || seen[p] || !isLinkedWorktree(p) {
+			return
+		}
+		if h != nil && h.ClaudeTmp() != "" && underDir(p, h.ClaudeTmp()) {
+			return
+		}
+		seen[p] = true
+		dirs = append(dirs, p)
+	}
+
+	var mains []string
 	for _, r := range roots {
-		entries, _ := os.ReadDir(r)
-		for _, e := range entries {
-			p := filepath.Join(r, e.Name())
-			if st, err := os.Lstat(filepath.Join(p, ".git")); err == nil && st.Mode().IsRegular() {
-				dirs = append(dirs, p)
-			}
+		collectGit(r, worktreeScanDepth, add, &mains)
+	}
+	for _, m := range mains {
+		if _, err := os.Lstat(filepath.Join(m, ".git", "worktrees")); err != nil {
+			continue
+		}
+		for _, p := range listedWorktrees(ctx, h, m) {
+			add(p)
 		}
 	}
 	return dirs
 }
 
+func collectGit(dir string, depth int, add func(string), mains *[]string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if !e.IsDir() || strings.HasPrefix(e.Name(), ".") {
+			continue
+		}
+		p := filepath.Join(dir, e.Name())
+		st, err := os.Lstat(p)
+		if err != nil || st.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		if isLinkedWorktree(p) {
+			add(p)
+			continue
+		}
+		if isGitCheckout(p) {
+			*mains = append(*mains, p)
+		}
+		if depth > 1 {
+			collectGit(p, depth-1, add, mains)
+		}
+	}
+}
+
+func listedWorktrees(ctx context.Context, h *sys.Host, repo string) []string {
+	if h == nil || h.Run == nil {
+		return nil
+	}
+	out, err := h.Run.Run(ctx, "git", "-C", repo, "worktree", "list", "--porcelain")
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	for _, line := range strings.Split(string(out), "\n") {
+		p, ok := strings.CutPrefix(line, "worktree ")
+		if ok && p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths
+}
+
+// WorktreeMainRepo is the main checkout of a linked worktree, or "".
+func WorktreeMainRepo(ctx context.Context, h *sys.Host, dir string) string {
+	if h == nil || h.Run == nil {
+		return ""
+	}
+	out, err := h.Run.Run(ctx, "git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return ""
+	}
+	common := strings.TrimSpace(string(out))
+	if common == "" {
+		return ""
+	}
+	return filepath.Clean(filepath.Dir(common))
+}
+
 func worktreeFindings(ctx context.Context, h *sys.Host, roots []string, of *OpenFiles, ofErr error) []finding.Finding {
-	dirs := worktreeDirs(roots)
+	dirs := worktreeDirs(ctx, h, roots)
 	infos := make([]worktreeInfo, len(dirs))
 	sem := make(chan struct{}, worktreeConcurrent)
 	var wg sync.WaitGroup

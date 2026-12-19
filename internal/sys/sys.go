@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -81,6 +82,26 @@ func (h *Host) ClaudeTmp() string {
 // Past the cap, further hard-linked files count as not freeable.
 var maxLinkedFiles = 1 << 20
 
+// maxWalkFiles caps how many regular files one DirSize walk stats, so a cache
+// of millions of tiny files cannot pin CPU, RAM or Spotlight for minutes.
+// Past the cap the size is a conservative lower bound.
+var maxWalkFiles = 250_000
+
+// walkMu allows only one folder walk at a time. Deep scan used to size
+// scratch, worktrees and caches in parallel and the overlapping WalkDirs
+// were what made the Mac hitch (CPU, RAM, mds_stores).
+var walkMu sync.Mutex
+
+// skipWalkDir names nested folders that are never freeable cache content and
+// that Spotlight reindexes aggressively if we touch every file.
+var skipWalkDir = map[string]bool{
+	".git":                    true,
+	".Trash":                  true,
+	".Spotlight-V100":         true,
+	".fseventsd":              true,
+	".DocumentRevisions-V100": true,
+}
+
 // DirSize sums the size of the regular files that deleting path would free.
 // A hard-linked file counts only when all its links are inside path: conda and
 // pnpm can share most of their cache with environments that way (2026-12-11:
@@ -88,19 +109,34 @@ var maxLinkedFiles = 1 << 20
 // (README, Open). Unreadable entries are skipped: a size is an estimate shown
 // to the user, not a guard.
 func DirSize(path string) int64 {
+	walkMu.Lock()
+	defer walkMu.Unlock()
+	return dirSizeUnlocked(path)
+}
+
+func dirSizeUnlocked(path string) int64 {
 	type inode struct{ dev, ino uint64 }
 	var total int64
+	var files int
+	root := filepath.Clean(path)
 	left := map[inode]uint64{} // links not yet seen inside path
-	_ = filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if errors.Is(err, fs.ErrPermission) {
 				return fs.SkipDir
 			}
 			return nil
 		}
+		if d.IsDir() && skipWalkDir[d.Name()] && filepath.Clean(p) != root {
+			return fs.SkipDir
+		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
+		if files >= maxWalkFiles {
+			return fs.SkipAll
+		}
+		files++
 		info, err := d.Info()
 		if err != nil {
 			return nil

@@ -70,7 +70,7 @@ func (a *Actor) apply(ctx context.Context, f finding.Finding, of *detect.OpenFil
 		_, err := a.H.Run.Run(ctx, "docker", "stop", f.Target)
 		return "", err
 	case finding.Delete, finding.Trash, finding.WorktreeRemove:
-		if err := allowedPath(a.H, a.Roots, f.Action, f.Target); err != nil {
+		if err := allowedPath(ctx, a.H, a.Roots, f.Action, f.Target); err != nil {
 			return "", err
 		}
 		if err := notHeld(of, ofErr, f.Target); err != nil {

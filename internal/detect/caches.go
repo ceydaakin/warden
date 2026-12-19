@@ -32,6 +32,16 @@ var CacheDirs = []CacheDir{
 	{"Go module cache", "go/pkg/mod", ""},
 	{"uv cache", ".cache/uv", ""},
 	{"iOS DeviceSupport", "Library/Developer/Xcode/iOS DeviceSupport", "Xcode copies it again when an iPhone is next connected"},
+	// Added 2026-12-19: this machine had ~9 GB here that the first lists missed.
+	{"npx cache", ".npm/_npx", "rebuilt the next time npx runs a package"},
+	{"Gradle wrapper dist", ".gradle/wrapper", ""},
+	{"Maven repository", ".m2/repository", ""},
+	{"pub cache", ".pub-cache", "Dart and Flutter re-fetch packages on the next pub get"},
+	{"Playwright browsers", "Library/Caches/ms-playwright", "Playwright downloads them again on the next test run"},
+	{"Hugging Face hub cache", ".cache/huggingface", "models and datasets download again when needed"},
+	{"CocoaPods repos", ".cocoapods/repos", ""},
+	{"pip cache", ".cache/pip", ""},
+	{"Firebase emulators cache", ".cache/firebase", ""},
 }
 
 const cacheMinBytes = 100 << 20

@@ -67,8 +67,8 @@ Pick items to clean (e.g. 1,3-5 · a = all · Enter = none):
 | Dev servers and emulators (Firebase, Expo, Metro, Vite, Next, tsx, llama.cpp, ...) | orphaned for over an hour, or running over two days, and nobody is connected to them | `SIGTERM` |
 | Docker containers named `*test*`, `*e2e*`, `*tmp*` | running over 24 hours | `docker stop` (never removed) |
 | Claude Code temp folders (`/private/tmp/claude-<uid>`) | idle 12 hours and no process holds a file in them | moved to the Trash |
-| Git worktrees in `~/GitHub`, `~/Developer`, `~/src`, `~/code`, `~/projects` (or `$WARDEN_ROOTS`) | every commit is on the remote, idle 3 days, and the PR is merged, closed or stale | uncommitted changes backed up, then `git worktree remove` (the branch stays) |
-| Developer caches (npm, Gradle, Xcode DerivedData, iOS DeviceSupport, CocoaPods, Homebrew, pip, Yarn, Go build and module caches, Bun, pnpm, conda pkgs, uv) | over 100 MB freeable and not in use | deleted (each tool rebuilds it) |
+| Git worktrees in `~/GitHub`, `~/Developer`, `~/src`, `~/code`, `~/projects` (or `$WARDEN_ROOTS`), including one extra folder down and leftovers `git worktree list` knows about (`/tmp`, `~/.codex/worktrees`, …) | every commit is on the remote, idle 3 days, and the PR is merged, closed or stale | uncommitted changes backed up, then `git worktree remove` (the branch stays) |
+| Developer caches (npm, npx, Gradle caches and wrapper, Xcode DerivedData, iOS DeviceSupport, CocoaPods, Homebrew, pip, Yarn, Go build and module caches, Bun, pnpm, conda pkgs, uv, Maven, pub, Playwright, Hugging Face, Firebase emulators) | over 100 MB freeable and not in use | deleted (each tool rebuilds it) |
 
 It also reports load, swap and free disk, and warns when they are out of line.
 
@@ -78,7 +78,9 @@ It also reports load, swap and free disk, and warns when they are out of line.
   refuses any folder a process holds. If `lsof` fails, nothing is cleaned.
 - **Allowlists, not denylists.** Deletes only hit the listed cache folders;
   Trash only works inside the Claude temp folder; worktree removal only for
-  linked worktrees directly inside a project root. Symlinked targets are refused.
+  linked worktrees whose main repo is inside a project root. Symlinked targets
+  are refused. Folder walks skip `.git` and cap how many files they stat, so a
+  scan cannot pin the Mac.
 - **Same process, or nothing.** A process is stopped only if its pid still has
   the same owner and command line as when you picked it.
 - **Unpushed work stays.** Worktrees with commits that are not on the remote
