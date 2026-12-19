@@ -224,6 +224,77 @@ func TestWorktreeRemoveRealGit(t *testing.T) {
 	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.WorktreeRemove, Target: main}, of, nil))
 }
 
+// Nested worktrees (GitHub/org/wt) and leftovers outside the root whose main
+// repo is still inside it are allowed; a worktree of some other repo is not.
+func TestWorktreeRemoveNestedAndListed(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	a, home := newActor(t, &systest.Runner{Fallback: sys.Exec{}})
+	root := filepath.Join(home, "GitHub")
+	a.Roots = []string{root}
+	run := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	remote := filepath.Join(home, "remote.git")
+	main := filepath.Join(root, "org", "app")
+	_ = os.MkdirAll(main, 0o755)
+	run(home, "init", "-q", "--bare", "-b", "main", remote)
+	run(main, "init", "-q", "-b", "main")
+	run(main, "remote", "add", "origin", remote)
+	_ = os.WriteFile(filepath.Join(main, "a.txt"), []byte("a\n"), 0o644)
+	run(main, "add", ".")
+	run(main, "commit", "-qm", "init")
+	run(main, "push", "-q", "-u", "origin", "main")
+
+	nested := filepath.Join(root, "org", "app-feat")
+	run(main, "worktree", "add", "-q", "-b", "feat/nested", nested)
+	run(nested, "push", "-q", "-u", "origin", "feat/nested")
+
+	outside := filepath.Join(home, "tmp-wt")
+	run(main, "worktree", "add", "-q", "-b", "feat/out", outside)
+	run(outside, "push", "-q", "-u", "origin", "feat/out")
+
+	otherMain := filepath.Join(home, "other")
+	_ = os.MkdirAll(otherMain, 0o755)
+	otherRemote := filepath.Join(home, "other-remote.git")
+	run(home, "init", "-q", "--bare", "-b", "main", otherRemote)
+	run(otherMain, "init", "-q", "-b", "main")
+	run(otherMain, "remote", "add", "origin", otherRemote)
+	_ = os.WriteFile(filepath.Join(otherMain, "b.txt"), []byte("b\n"), 0o644)
+	run(otherMain, "add", ".")
+	run(otherMain, "commit", "-qm", "init")
+	run(otherMain, "push", "-q", "-u", "origin", "main")
+	stray := filepath.Join(home, "stray-wt")
+	run(otherMain, "worktree", "add", "-q", "-b", "feat/stray", stray)
+	run(stray, "push", "-q", "-u", "origin", "feat/stray")
+
+	of := emptyOpenFiles(t)
+	f := func(p string) finding.Finding {
+		return finding.Finding{Status: finding.Cleanable, Action: finding.WorktreeRemove, Target: p}
+	}
+	if res := a.Apply(context.Background(), f(nested), of, nil); !res.OK {
+		t.Fatalf("nested worktree: %+v", res)
+	}
+	if res := a.Apply(context.Background(), f(outside), of, nil); !res.OK {
+		t.Fatalf("listed leftover: %+v", res)
+	}
+	res := a.Apply(context.Background(), f(stray), of, nil)
+	mustRefuse(t, res)
+	if !strings.Contains(res.Error, "project root") {
+		t.Fatalf("stray refuse = %q, want project-root allowlist", res.Error)
+	}
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatal("unrelated worktree was removed")
+	}
+}
+
 // Go's module cache is read-only on purpose (0555 folders), so a plain
 // RemoveAll fails on it. Found 2026-12-11: 7 GB that warden could not offer.
 func TestDeleteReadOnlyGoModCache(t *testing.T) {
