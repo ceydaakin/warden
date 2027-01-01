@@ -14,7 +14,7 @@ import (
 // Rules for Claude Code temp folders under /private/tmp/claude-<uid>.
 // On 2026-12-05 one session's scratchpad held 31 GB of Xcode build data.
 const (
-	scratchMinIdle  = 12 * time.Hour
+	ScratchMinIdle  = 12 * time.Hour
 	scratchMinBytes = 50 << 20
 )
 
@@ -83,14 +83,64 @@ func scratchFindings(h *sys.Host, of *OpenFiles, ofErr error) []finding.Finding 
 		switch held, pid := holds(of, ofErr, d.Path); {
 		case held:
 			f.Status, f.Reason = finding.InUse, inUseReason(pid, ofErr)
-		case idle < scratchMinIdle:
+		case idle < ScratchMinIdle:
 			f.Status, f.Reason = finding.Keep, "used "+humanAge(idle)+" ago"+detail
 		default:
 			f.Status, f.Reason = finding.Cleanable, "idle "+humanAge(idle)+detail
 		}
 		out = append(out, f)
+		if f.Status == finding.InUse {
+			out = append(out, idleXcodeBuilds(h, d, of, ofErr)...)
+		}
 	}
 	return out
+}
+
+// idleXcodeBuilds lists unused Xcode build folders in a session that something
+// else keeps in use. On 2027-01-01 one forgotten emulator hid 12.8 GB of them.
+func idleXcodeBuilds(h *sys.Host, d scratchDir, of *OpenFiles, ofErr error) []finding.Finding {
+	var out []finding.Finding
+	pad := filepath.Join(d.Path, "scratchpad")
+	entries, _ := os.ReadDir(pad)
+	for _, e := range entries {
+		p := filepath.Join(pad, e.Name())
+		if !e.IsDir() || !isDerivedData(p) {
+			continue
+		}
+		if held, _ := holds(of, ofErr, p); held {
+			continue
+		}
+		idle := h.Now().Sub(lastActivity(p))
+		if idle < ScratchMinIdle {
+			continue
+		}
+		size := h.DirSize(p)
+		if size < scratchMinBytes {
+			continue
+		}
+		out = append(out, finding.Finding{
+			ID:        finding.NewID(finding.Scratch, p),
+			Kind:      finding.Scratch,
+			Title:     "Xcode build folder " + e.Name() + ", " + d.Label,
+			Reason:    "idle " + humanAge(idle) + "; rebuilt on the next build",
+			Target:    p,
+			Bytes:     size,
+			Status:    finding.Cleanable,
+			Action:    finding.Trash,
+			Signature: "scratch:xcode-build",
+		})
+	}
+	return out
+}
+
+// isDerivedData recognises a folder xcodebuild wrote with -derivedDataPath.
+func isDerivedData(p string) bool {
+	isDir := func(name string) bool {
+		st, err := os.Lstat(filepath.Join(p, name))
+		return err == nil && st.IsDir()
+	}
+	st, err := os.Lstat(filepath.Join(p, "info.plist"))
+	return err == nil && st.Mode().IsRegular() && isDir("Build") && isDir("ModuleCache.noindex")
 }
 
 func holds(of *OpenFiles, ofErr error, path string) (bool, int) {
@@ -134,13 +184,15 @@ func sizeWithBiggest(h *sys.Host, dir string) (total int64, biggest string, bigg
 }
 
 func entrySize(h *sys.Host, p string, e os.DirEntry) int64 {
-	if e.IsDir() {
+	if e.IsDir() || e.Type().IsRegular() {
 		return h.DirSize(p)
 	}
-	if info, err := e.Info(); err == nil && info.Mode().IsRegular() {
-		return info.Size()
-	}
 	return 0
+}
+
+// IdleFor is how long ago anything in dir was last written.
+func IdleFor(h *sys.Host, dir string) time.Duration {
+	return h.Now().Sub(lastActivity(dir))
 }
 
 // lastActivity is the newest mtime of the folder and its first two levels.

@@ -264,7 +264,7 @@ func readWorktree(ctx context.Context, h *sys.Host, dir string) worktreeInfo {
 		return strings.TrimSpace(string(out)), err
 	}
 	w.Branch, _ = git("rev-parse", "--abbrev-ref", "HEAD")
-	if st, err := git("status", "--porcelain"); err == nil {
+	if st, err := git("-c", NoFSMonitor, "status", "--porcelain"); err == nil {
 		for _, l := range strings.Split(st, "\n") {
 			switch {
 			case l == "":

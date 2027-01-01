@@ -1,4 +1,4 @@
-VERSION ?= v2.0.0
+VERSION ?= v2.2.0
 
 .PHONY: test build app clean
 

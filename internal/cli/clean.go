@@ -93,13 +93,13 @@ func sumBytes(fs []finding.Finding) int64 {
 	return n
 }
 
-// clean applies findings with a fresh open-file list and logs every result.
+// clean applies findings, each with a fresh open-file list, and logs every result.
 func (a *App) clean(ctx context.Context, chosen []finding.Finding, dry bool) error {
-	of, ofErr := detect.ReadOpenFiles(ctx, a.H)
 	actor := a.actor(dry)
 	var freed, trashed int64
 	failed := 0
 	for _, f := range chosen {
+		of, ofErr := detect.ReadOpenFiles(ctx, a.H) // per item: one delete can take minutes
 		r := actor.Apply(ctx, f, of, ofErr)
 		if err := store.AppendOp(a.Paths.OpLog, r); err != nil {
 			fmt.Fprintln(a.Err, "warden: could not write the log:", err)

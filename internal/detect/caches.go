@@ -43,6 +43,20 @@ var CacheDirs = []CacheDir{
 	{"CocoaPods repos", ".cocoapods/repos", ""},
 	{"pip cache", ".cache/pip", ""},
 	{"Firebase emulators cache", ".cache/firebase", ""},
+	// Added 2026-12-21: missed by the real cleanup on this machine (~113 GB total).
+	{"VS Code extension installers", "Library/Application Support/Code/CachedExtensionVSIXs", "downloaded VSIX packages already installed"},
+	{"Google Chrome cache", "Library/Caches/Google/Chrome", "browser cache only; bookmarks, logins and history stay"},
+	{"dotslash cache", "Library/Caches/dotslash", "re-downloaded automatically on next use"},
+	// Not here on purpose: Claude's vm_bundles (holds Cowork session data) and
+	// Cursor's snapshots (agent checkpoints). Neither can be rebuilt.
+	{"Claude Desktop cache", "Library/Application Support/Claude/Cache.noindex", ""},
+	{"Cursor cached data", "Library/Application Support/Cursor/CachedData", ""},
+	{"Node cache", ".cache/node", ""},
+	{"MongoDB binaries cache", ".cache/mongodb-binaries", "re-downloaded by test runners when needed"},
+	{"Chrome DevTools MCP cache", ".cache/chrome-devtools-mcp", ""},
+	{"Electron download cache", "Library/Caches/electron", ""},
+	{"node-gyp cache", "Library/Caches/node-gyp", ""},
+	{"Loom updater cache", "Library/Caches/loom-updater", ""},
 }
 
 const cacheMinBytes = 100 << 20

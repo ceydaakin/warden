@@ -118,6 +118,14 @@ func actionLabel(a finding.Action) string {
 		return "stop process"
 	case finding.DockerStop:
 		return "stop container"
+	case finding.DockerImagePrune:
+		return "prune unused Docker images"
+	case finding.DockerBuilderPrune:
+		return "prune Docker build cache"
+	case finding.SimRuntimeDelete:
+		return "delete old simulator runtime"
+	case finding.RustupUninstall:
+		return "uninstall old Rust toolchain"
 	case finding.WorktreeRemove:
 		return "remove worktree (branch kept)"
 	}

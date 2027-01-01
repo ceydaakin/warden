@@ -1,9 +1,13 @@
 package sys
 
 import (
+	"bytes"
+	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A file hard-linked from elsewhere frees nothing when the folder goes, so it
@@ -128,5 +132,80 @@ func TestDirSizeFileCap(t *testing.T) {
 	}
 	if got := DirSize(dir); got != 100 {
 		t.Fatalf("DirSize = %d, want 100 (second file past the cap)", got)
+	}
+}
+
+// A sparse file frees only its allocated blocks. Found 2026-12-30: Xcode's
+// CompilationCache maps 37 GB of nominal size onto 3 MB of disk, so
+// DerivedData showed 47.5 GB instead of about 7 GB.
+func TestDirSizeCountsSparseFilesByAllocatedBlocks(t *testing.T) {
+	dir := t.TempDir()
+	f, err := os.Create(filepath.Join(dir, "sparse"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := f.Truncate(1 << 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := DirSize(dir); got > 1<<20 {
+		t.Fatalf("DirSize = %d, want under 1 MB for an empty sparse file", got)
+	}
+}
+
+// An APFS clone shares its blocks with the original, so deleting it frees
+// nothing. Found 2027-01-01: 11 Chrome code_sign_clone folders showed 17 GB in
+// du and owned 0 bytes.
+func TestDirSizeSkipsAPFSClones(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const size = 1 << 20
+	writeSynced(t, filepath.Join(dir, "own"), size)
+	orig := filepath.Join(root, "orig")
+	writeSynced(t, orig, size)
+	if out, err := exec.Command("/bin/cp", "-c", orig, filepath.Join(dir, "clone")).CombinedOutput(); err != nil {
+		t.Skipf("no clone support on this volume: %s", out)
+	}
+	if got := DirSize(dir); got != size {
+		t.Fatalf("DirSize = %d, want %d (the clone frees nothing)", got, size)
+	}
+	// With the original gone the clone owns its blocks, so it counts.
+	if err := os.Remove(orig); err != nil {
+		t.Fatal(err)
+	}
+	if got := DirSize(dir); got != 2*size {
+		t.Fatalf("DirSize = %d, want %d once the original is deleted", got, 2*size)
+	}
+}
+
+// writeSynced writes real data and flushes it, so APFS has allocated blocks.
+func writeSynced(t *testing.T, p string, n int) {
+	t.Helper()
+	f, err := os.Create(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(bytes.Repeat([]byte("warden!\n"), n/8)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Sync(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A caller's deadline replaces Exec's probe limit, so a long prune survives.
+func TestExecDeadline(t *testing.T) {
+	e := Exec{Timeout: 50 * time.Millisecond}
+	if _, err := e.Run(context.Background(), "/bin/sleep", "0.3"); err == nil {
+		t.Error("a probe must be cut off")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := e.Run(ctx, "/bin/sleep", "0.3"); err != nil {
+		t.Errorf("killed despite a longer deadline: %v", err)
 	}
 }

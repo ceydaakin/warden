@@ -80,10 +80,28 @@ func Scan(ctx context.Context, h *sys.Host, mode Mode, roots []string) Report {
 			rep.Findings = append(rep.Findings, fs...)
 			mu.Unlock()
 		}
-		wg.Add(3)
+		wg.Add(7)
 		go func() { defer wg.Done(); add(scratchFindings(h, of, ofErr)) }()
-		go func() { defer wg.Done(); add(worktreeFindings(ctx, h, roots, of, ofErr)) }()
+		go func() {
+			defer wg.Done()
+			wts := worktreeFindings(ctx, h, roots, of, ofErr)
+			add(wts)
+			skip := map[string]bool{}
+			for _, w := range wts {
+				if w.Status == finding.Cleanable {
+					skip[w.Target] = true
+					if rp, err := filepath.EvalSymlinks(w.Target); err == nil {
+						skip[rp] = true
+					}
+				}
+			}
+			add(depFindings(ctx, h, roots, skip, of, ofErr))
+		}()
 		go func() { defer wg.Done(); add(cacheFindings(h, of, ofErr)) }()
+		go func() { defer wg.Done(); add(tempCacheFindings(h, procs, of, ofErr)) }()
+		go func() { defer wg.Done(); add(dockerPruneFindings(ctx, h)) }()
+		go func() { defer wg.Done(); add(simulatorFindings(ctx, h, of, ofErr)) }()
+		go func() { defer wg.Done(); add(rustupFindings(ctx, h, of, ofErr)) }()
 		wg.Wait()
 	}
 	Sort(rep.Findings)

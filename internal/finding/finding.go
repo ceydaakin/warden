@@ -32,11 +32,15 @@ const (
 type Action string
 
 const (
-	Delete         Action = "delete"          // permanent; only for caches and temp that regenerate
-	Trash          Action = "trash"           // recoverable from the Trash
-	Kill           Action = "kill"            // SIGTERM
-	DockerStop     Action = "docker_stop"     // stop, never remove
-	WorktreeRemove Action = "worktree_remove" // backup uncommitted work, then git worktree remove
+	Delete             Action = "delete"               // permanent; only for caches and temp that regenerate
+	Trash              Action = "trash"                // recoverable from the Trash
+	Kill               Action = "kill"                 // SIGTERM
+	DockerStop         Action = "docker_stop"          // stop, never remove
+	DockerImagePrune   Action = "docker_image_prune"   // prune unused Docker images
+	DockerBuilderPrune Action = "docker_builder_prune" // prune reclaimable Docker build cache
+	SimRuntimeDelete   Action = "sim_runtime_delete"   // delete superseded Xcode simulator runtime
+	RustupUninstall    Action = "rustup_uninstall"     // uninstall old unused Rust nightly toolchain
+	WorktreeRemove     Action = "worktree_remove"      // backup uncommitted work, then git worktree remove
 )
 
 type Finding struct {
