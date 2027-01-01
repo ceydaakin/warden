@@ -49,6 +49,15 @@ func mkdir(t *testing.T, p string) string {
 	return p
 }
 
+// ageTree makes everything under p older than any idle rule.
+func ageTree(t *testing.T, p string) {
+	t.Helper()
+	old := now.Add(-30 * 24 * time.Hour)
+	if err := filepath.WalkDir(p, func(q string, _ os.DirEntry, _ error) error { return os.Chtimes(q, old, old) }); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func mustRefuse(t *testing.T, r Result) {
 	t.Helper()
 	if r.OK || !strings.Contains(r.Error, "refused") {
@@ -338,5 +347,378 @@ func TestMakeDirsWritableStaysInside(t *testing.T) {
 	}
 	if st, _ := os.Stat(cache); st.Mode().Perm()&0o200 == 0 {
 		t.Fatal("cache folder not made writable")
+	}
+}
+
+func TestDeleteTempCachesAndProcessGuards(t *testing.T) {
+	psKey := "ps -Ao pid=,ppid=,uid=,etime=,rss=,args="
+	r := &systest.Runner{Outputs: map[string]string{
+		psKey: "100 1 501 01:00:00 1000 /usr/bin/zsh\n",
+	}}
+	a, home := newActor(t, r)
+	of := emptyOpenFiles(t)
+
+	// Bazel cache with read-only 0555 subdirectory.
+	bazel := filepath.Join(a.H.VarTmp(), "_bazel_testuser")
+	ro := mkdir(t, filepath.Join(bazel, "execroot", "sub"))
+	_ = os.Chmod(ro, 0o555)
+	_ = os.Chmod(filepath.Dir(ro), 0o555)
+	t.Cleanup(func() { _ = exec.Command("chmod", "-R", "u+w", home).Run() })
+
+	// Refused while bazel is running.
+	r.Outputs[psKey] = "201 1 501 00:05:00 1000 bazel(repo) -Xmx2g\n"
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: bazel}, of, nil))
+
+	// Refused when ps fails (fail closed).
+	delete(r.Outputs, psKey)
+	r.Errors = map[string]error{psKey: errors.New("ps failed")}
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: bazel}, of, nil))
+
+	// Allowed when ps succeeds and bazel is not running.
+	r.Errors = nil
+	r.Outputs[psKey] = "100 1 501 01:00:00 1000 /usr/bin/zsh\n"
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: bazel}, of, nil); !res.OK {
+		t.Fatalf("bazel delete failed: %+v", res)
+	}
+	if _, err := os.Stat(bazel); !os.IsNotExist(err) {
+		t.Fatal("bazel cache still exists")
+	}
+
+	// Cursor sandbox cache: refused while Cursor.app running, allowed when stopped.
+	cursor := mkdir(t, filepath.Join(a.H.UserTmp(), "cursor-sandbox-cache"))
+	r.Outputs[psKey] = "301 1 501 00:10:00 1000 /Applications/Cursor.app/Contents/MacOS/Cursor\n"
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: cursor}, of, nil))
+	r.Outputs[psKey] = "100 1 501 01:00:00 1000 /usr/bin/zsh\n"
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: cursor}, of, nil); !res.OK {
+		t.Fatalf("cursor sandbox delete failed: %+v", res)
+	}
+
+	// go-build* direct child allowed; nested sub, arbitrary dir, symlink, bad username refused.
+	goDir := mkdir(t, filepath.Join(a.H.UserTmp(), "go-build999"))
+	goSub := mkdir(t, filepath.Join(goDir, "sub"))
+	// Written to since the scan: refused until it is idle again.
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: goDir}, of, nil))
+	ageTree(t, goDir)
+	other := mkdir(t, filepath.Join(a.H.UserTmp(), "other-dir"))
+	docs := mkdir(t, filepath.Join(home, "Documents"))
+	link := filepath.Join(a.H.UserTmp(), "go-build-link")
+	_ = os.Symlink(docs, link)
+
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: goSub}, of, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: other}, of, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: link}, of, nil))
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: goDir}, of, nil); !res.OK {
+		t.Fatalf("go-build delete failed: %+v", res)
+	}
+	if _, err := os.Stat(docs); err != nil {
+		t.Fatal("symlink target Documents touched")
+	}
+
+	// Unsafe username refuses bazel path.
+	a.H.User = "../evil"
+	evil := mkdir(t, filepath.Join(a.H.VarTmp(), "_bazel_.."))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: evil}, of, nil))
+
+	// Regular file matching go-build* must be refused (directories only).
+	a.H.User = "testuser"
+	goFile := filepath.Join(a.H.UserTmp(), "go-build-file")
+	_ = os.WriteFile(goFile, []byte("keep"), 0o644)
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: goFile}, of, nil))
+	if _, err := os.Stat(goFile); err != nil {
+		t.Fatal("regular file go-build-file was deleted")
+	}
+
+	// Symlinked allowlist entry pointing to ~/Documents must NOT allow deleting ~/Documents directly.
+	_ = os.Symlink(docs, filepath.Join(a.H.VarTmp(), "_bazel_testuser"))
+	_ = os.Symlink(docs, filepath.Join(a.H.UserTmp(), "cursor-sandbox-cache"))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: docs}, of, nil))
+	if _, err := os.Stat(filepath.Join(docs, "f")); err != nil {
+		t.Fatal("Documents deleted via symlinked allowlist target")
+	}
+}
+
+func TestDockerPruneActions(t *testing.T) {
+	r := &systest.Runner{Outputs: map[string]string{
+		"docker image prune -a -f":   "Total reclaimed space: 10GB\n",
+		"docker builder prune -a -f": "Total: 1.5GB\n",
+	}}
+	a, _ := newActor(t, r)
+	epKey := "docker context inspect --format {{.Endpoints.docker.Host}}"
+	r.Outputs[epKey] = "tcp://10.0.0.9:2375\n"
+	for target, action := range map[string]finding.Action{"docker:images": finding.DockerImagePrune, "docker:build-cache": finding.DockerBuilderPrune} {
+		mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: action, Target: target}, nil, nil))
+	}
+	r.Outputs[epKey] = "unix:///var/run/docker.sock\n"
+
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerImagePrune, Target: "docker:volumes"}, nil, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerImagePrune, Target: ""}, nil, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerBuilderPrune, Target: "docker:images"}, nil, nil))
+
+	a.DryRun = true
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerImagePrune, Target: "docker:images"}, nil, nil); !res.OK {
+		t.Fatalf("dry run image prune failed: %+v", res)
+	}
+	if r.Called("docker image") != 0 {
+		t.Fatal("dry run pruned")
+	}
+
+	a.DryRun = false
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerImagePrune, Target: "docker:images"}, nil, nil); !res.OK {
+		t.Fatalf("image prune failed: %+v", res)
+	}
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.DockerBuilderPrune, Target: "docker:build-cache"}, nil, nil); !res.OK {
+		t.Fatalf("builder prune failed: %+v", res)
+	}
+	if r.Called("docker image prune -a -f") != 1 || r.Called("docker builder prune -a -f") != 1 {
+		t.Fatalf("unexpected docker calls: %v", r.Calls)
+	}
+}
+
+func TestSimRuntimeDeleteGuard(t *testing.T) {
+	uNewest := "11111111-1111-1111-1111-111111111111"
+	uBooted := "22222222-2222-2222-2222-222222222222"
+	uOld := "33333333-3333-3333-3333-333333333333"
+	mountOld := "/private/var/run/com.apple.security.cryptexd/mnt/com.apple.iPhoneOS.SimulatorRuntime-v24.2"
+
+	runtimesJSON := `{
+		"` + uNewest + `": {"identifier":"` + uNewest + `","platformIdentifier":"com.apple.platform.iphonesimulator","runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-10","version":"27.10","build":"24D10","mountPath":"","sizeBytes":9000000000,"state":"Ready","deletable":true},
+		"` + uBooted + `": {"identifier":"` + uBooted + `","platformIdentifier":"com.apple.platform.iphonesimulator","runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-3","version":"27.3","build":"24C64","mountPath":"","sizeBytes":8900000000,"state":"Ready","deletable":true},
+		"` + uOld + `":    {"identifier":"` + uOld + `","platformIdentifier":"com.apple.platform.iphonesimulator","runtimeIdentifier":"com.apple.CoreSimulator.SimRuntime.iOS-27-2","version":"27.2","build":"24B8117","mountPath":"` + mountOld + `","sizeBytes":8200000000,"state":"Ready","deletable":true}
+	}`
+	bootedJSON := `{"devices":{"com.apple.CoreSimulator.SimRuntime.iOS-27-3":[{"udid":"dev-1","state":"Booted"}]}}`
+
+	r := &systest.Runner{Outputs: map[string]string{
+		"xcrun simctl runtime list -j":        runtimesJSON,
+		"xcrun simctl list devices booted -j": bootedJSON,
+		"xcrun simctl runtime delete " + uOld: "Deleted\n",
+	}}
+	a, home := newActor(t, r)
+	of := emptyOpenFiles(t)
+
+	// Non-UUID targets refused.
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: "--all"}, of, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: "../bad"}, of, nil))
+
+	// Newest and booted runtimes refused.
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uNewest}, of, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uBooted}, of, nil))
+
+	// Held mountPath or lsof error refused.
+	held, _ := detect.ReadOpenFiles(context.Background(), systest.Host(home, &systest.Runner{Outputs: map[string]string{
+		"lsof -n -P -w -u 501 -Fn": "p88\nn" + mountOld + "/lib.dylib\n",
+	}}, now))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uOld}, held, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uOld}, nil, detect.ErrNoOpenFiles))
+
+	// No mount path to look up: refused when open files are unknown.
+	r.Outputs["xcrun simctl runtime list -j"] = strings.Replace(runtimesJSON, mountOld, "", 1)
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uOld}, nil, detect.ErrNoOpenFiles))
+
+	// Fail closed when simctl list fails.
+	delete(r.Outputs, "xcrun simctl runtime list -j")
+	r.Errors = map[string]error{"xcrun simctl runtime list -j": errors.New("xcrun failed")}
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uOld}, of, nil))
+
+	// Valid superseded, unbooted, unheld runtime succeeds.
+	r.Errors = nil
+	r.Outputs["xcrun simctl runtime list -j"] = runtimesJSON
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.SimRuntimeDelete, Target: uOld}, of, nil); !res.OK {
+		t.Fatalf("sim runtime delete failed: %+v", res)
+	}
+	if r.Called("xcrun simctl runtime delete "+uOld) != 1 {
+		t.Fatalf("expected 1 delete call, got %v", r.Calls)
+	}
+}
+
+func TestRustupUninstallGuard(t *testing.T) {
+	oldTC := "nightly-2025-07-25-aarch64-apple-darwin"
+	ovTC := "nightly-2025-09-24-aarch64-apple-darwin"
+	newTC := "nightly-2026-09-23-aarch64-apple-darwin"
+	tcList := strings.Join([]string{
+		"stable-aarch64-apple-darwin (active, default)",
+		"nightly-aarch64-apple-darwin",
+		oldTC,
+		ovTC,
+		newTC,
+	}, "\n")
+	ovList := "/Users/me/proj\t" + ovTC + "\n"
+
+	r := &systest.Runner{Outputs: map[string]string{
+		"rustup toolchain list":               tcList,
+		"rustup override list":                ovList,
+		"rustup toolchain uninstall " + oldTC: "info: uninstalled\n",
+	}}
+	a, home := newActor(t, r)
+	of := emptyOpenFiles(t)
+	tcDir := mkdir(t, filepath.Join(a.H.RustupDir(), "toolchains", oldTC))
+
+	for _, bad := range []string{"stable-aarch64-apple-darwin", "nightly-aarch64-apple-darwin", ovTC, newTC, "../evil"} {
+		mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.RustupUninstall, Target: bad}, of, nil))
+	}
+
+	// Held or lsof failure refused.
+	held, _ := detect.ReadOpenFiles(context.Background(), systest.Host(home, &systest.Runner{Outputs: map[string]string{
+		"lsof -n -P -w -u 501 -Fn": "p91\nn" + filepath.Join(tcDir, "f") + "\n",
+	}}, now))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.RustupUninstall, Target: oldTC}, held, nil))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.RustupUninstall, Target: oldTC}, nil, detect.ErrNoOpenFiles))
+
+	// Fail closed when override list fails.
+	delete(r.Outputs, "rustup override list")
+	r.Errors = map[string]error{"rustup override list": errors.New("rustup failed")}
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.RustupUninstall, Target: oldTC}, of, nil))
+
+	// Valid superseded, unheld nightly succeeds.
+	r.Errors = nil
+	r.Outputs["rustup override list"] = ovList
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.RustupUninstall, Target: oldTC}, of, nil); !res.OK {
+		t.Fatalf("rustup uninstall failed: %+v", res)
+	}
+	if r.Called("rustup toolchain uninstall "+oldTC) != 1 {
+		t.Fatalf("expected 1 uninstall call, got %v", r.Calls)
+	}
+}
+
+func TestDeleteDepDirGuardsRealGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	a, home := newActor(t, &systest.Runner{Fallback: sys.Exec{}})
+	root := filepath.Join(home, "GitHub")
+	a.Roots = []string{root}
+	// A month on, so every repo is idle and each refusal below has its own cause.
+	later := func() time.Time { return time.Now().Add(30 * 24 * time.Hour) }
+	a.H.Now = later
+	of := emptyOpenFiles(t)
+	refusedFor := func(r Result, why string) {
+		t.Helper()
+		mustRefuse(t, r)
+		if !strings.Contains(r.Error, why) {
+			t.Fatalf("refused for the wrong reason, want %q: %s", why, r.Error)
+		}
+	}
+
+	runGit := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+
+	repo := filepath.Join(root, "app")
+	_ = os.MkdirAll(repo, 0o755)
+	runGit(repo, "init", "-q", "-b", "main")
+	_ = os.WriteFile(filepath.Join(repo, "package.json"), []byte("{}\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "build.gradle"), []byte("// gradle\n"), 0o644)
+	_ = os.WriteFile(filepath.Join(repo, "Podfile"), []byte("# pods\n"), 0o644)
+	pods := mkdir(t, filepath.Join(repo, "Pods"))
+	runGit(repo, "add", "package.json", "build.gradle", "Podfile", "Pods/f")
+	runGit(repo, "commit", "-qm", "init")
+
+	nm := mkdir(t, filepath.Join(repo, "node_modules"))
+	gradleBuild := mkdir(t, filepath.Join(repo, "build"))
+
+	// Unmarked build/ in another repo must be refused.
+	repoNoGradle := filepath.Join(root, "nogradle")
+	_ = os.MkdirAll(repoNoGradle, 0o755)
+	runGit(repoNoGradle, "init", "-q", "-b", "main")
+	unmarkedBuild := mkdir(t, filepath.Join(repoNoGradle, "build"))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: unmarkedBuild}, of, nil))
+
+	// Committed Pods/ must be refused.
+	refusedFor(a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: pods}, of, nil), "tracked by git")
+	if _, err := os.Stat(pods); err != nil {
+		t.Fatal("tracked Pods was deleted")
+	}
+
+	// Bracketed Next.js-style path with git-tracked file must be treated literally and refused.
+	bracketNM := mkdir(t, filepath.Join(repo, "apps", "[id]", "node_modules"))
+	runGit(repo, "add", "apps/[id]/node_modules/f")
+	runGit(repo, "commit", "-qm", "track bracketed dep")
+	refusedFor(a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: bracketNM}, of, nil), "tracked by git")
+	if _, err := os.Stat(bracketNM); err != nil {
+		t.Fatal("tracked bracketed node_modules was deleted")
+	}
+
+	// Outside Roots and symlinked node_modules must be refused.
+	outsideRepo := filepath.Join(home, "Other", "app")
+	_ = os.MkdirAll(outsideRepo, 0o755)
+	runGit(outsideRepo, "init", "-q", "-b", "main")
+	_ = os.WriteFile(filepath.Join(outsideRepo, "package.json"), []byte("{}\n"), 0o644)
+	outsideNM := mkdir(t, filepath.Join(outsideRepo, "node_modules"))
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: outsideNM}, of, nil))
+
+	docs := mkdir(t, filepath.Join(home, "Documents"))
+	subApp := filepath.Join(repo, "sub")
+	_ = os.MkdirAll(subApp, 0o755)
+	_ = os.WriteFile(filepath.Join(subApp, "package.json"), []byte("{}\n"), 0o644)
+	symNM := filepath.Join(subApp, "node_modules")
+	_ = os.Symlink(docs, symNM)
+	mustRefuse(t, a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: symNM}, of, nil))
+
+	// Fail closed if git ls-files errors.
+	aFail, _ := newActor(t, &systest.Runner{Errors: map[string]error{"git -C " + repo + " -c core.fsmonitor=false ls-files -- :(literal)node_modules": errors.New("git failed")}})
+	aFail.Roots = []string{root}
+	aFail.H.Now = later
+	refusedFor(aFail.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: nm}, of, nil), "git tracking")
+
+	// Edited since the scan, or a server running from the repo: refused.
+	a.H.Now = time.Now
+	refusedFor(a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: nm}, of, nil), "repo used")
+	a.H.Now = later
+	server, _ := detect.ReadOpenFiles(context.Background(), systest.Host(home, &systest.Runner{Outputs: map[string]string{
+		"lsof -n -P -w -u 501 -Fn": "p8\nn" + repo + "\n",
+	}}, now))
+	refusedFor(a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: nm}, server, nil), "in use")
+
+	// Untracked node_modules and Gradle build succeed.
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: nm}, of, nil); !res.OK {
+		t.Fatalf("node_modules delete failed: %+v", res)
+	}
+	if res := a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: gradleBuild}, of, nil); !res.OK {
+		t.Fatalf("gradle build delete failed: %+v", res)
+	}
+	if _, err := os.Stat(nm); !os.IsNotExist(err) {
+		t.Fatal("node_modules still exists")
+	}
+	if _, err := os.Stat(gradleBuild); !os.IsNotExist(err) {
+		t.Fatal("gradle build still exists")
+	}
+}
+
+func TestDeleteClangModuleCacheGuard(t *testing.T) {
+	psKey := "ps -Ao pid=,ppid=,uid=,etime=,rss=,args="
+	r := &systest.Runner{Outputs: map[string]string{psKey: "7 1 501 00:01 1000 /usr/bin/clang -c a.m\n"}}
+	a, home := newActor(t, r)
+	a.H.UserTmpDir = filepath.Join(home, "T")
+	of := emptyOpenFiles(t)
+	cache := mkdir(t, filepath.Join(home, "C", "clang", "ModuleCache"))
+	del := func(p string) Result {
+		return a.Apply(context.Background(), finding.Finding{Status: finding.Cleanable, Action: finding.Delete, Target: p}, of, nil)
+	}
+	mustRefuse(t, del(cache)) // a compiler is running
+	r.Outputs[psKey] = "7 1 501 00:01 1000 /usr/bin/zsh\n"
+	mustRefuse(t, del(filepath.Dir(cache)))                         // the parent is not on the list
+	mustRefuse(t, del(mkdir(t, filepath.Join(home, "C", "other")))) // nor is a neighbour
+	if res := del(cache); !res.OK {
+		t.Fatalf("clang module cache delete failed: %+v", res)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatal("clang module cache still there")
+	}
+}
+
+func TestTrashRefusedWhenUsedAgain(t *testing.T) {
+	a, _ := newActor(t, &systest.Runner{})
+	a.DryRun = true
+	p := mkdir(t, filepath.Join(a.H.ClaudeTmp(), "s", "1"))
+	f := finding.Finding{Status: finding.Cleanable, Action: finding.Trash, Target: p}
+	mustRefuse(t, a.Apply(context.Background(), f, emptyOpenFiles(t), nil))
+	ageTree(t, p)
+	if r := a.Apply(context.Background(), f, emptyOpenFiles(t), nil); !r.OK {
+		t.Fatalf("idle folder refused: %+v", r)
 	}
 }

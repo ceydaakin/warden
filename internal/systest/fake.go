@@ -5,6 +5,7 @@ package systest
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -56,13 +57,17 @@ func (r *Runner) Called(prefix string) int {
 // Host returns a Host rooted at home with a fixed clock and the given runner.
 func Host(home string, r *Runner, now time.Time) *sys.Host {
 	return &sys.Host{
-		Run:     r,
-		Home:    home,
-		UID:     501,
-		Now:     func() time.Time { return now },
-		DirSize: sys.DirSize,
-		Disk:    func() (uint64, uint64, error) { return 50 << 30, 500 << 30, nil },
-		Has:     func(string) bool { return false },
-		TmpRoot: home + "/claude-tmp",
+		Run:        r,
+		Home:       home,
+		User:       "testuser",
+		UID:        501,
+		Now:        func() time.Time { return now },
+		DirSize:    sys.DirSize,
+		Disk:       func() (uint64, uint64, error) { return 50 << 30, 500 << 30, nil },
+		Has:        func(string) bool { return false },
+		TmpRoot:    filepath.Join(home, "claude-tmp"),
+		VarTmpDir:  filepath.Join(home, "var-tmp"),
+		UserTmpDir: filepath.Join(home, "user-tmp"),
+		RustupHome: filepath.Join(home, ".rustup"),
 	}
 }

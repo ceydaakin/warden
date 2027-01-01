@@ -66,21 +66,31 @@ Pick items to clean (e.g. 1,3-5 · a = all · Enter = none):
 |---|---|---|
 | Dev servers and emulators (Firebase, Expo, Metro, Vite, Next, tsx, llama.cpp, ...) | orphaned for over an hour, or running over two days, and nobody is connected to them | `SIGTERM` |
 | Docker containers named `*test*`, `*e2e*`, `*tmp*` | running over 24 hours | `docker stop` (never removed) |
-| Claude Code temp folders (`/private/tmp/claude-<uid>`) | idle 12 hours and no process holds a file in them | moved to the Trash |
+| Unused Docker images & reclaimable build cache | over 100 MB reclaimable in `docker system df`, and Docker runs on this Mac | `docker image prune -a` / `docker builder prune -a` (containers and volumes stay) |
+| Superseded Xcode Simulator runtimes | older than the newest installed runtime for that platform, not booted or held | `xcrun simctl runtime delete` |
+| Old unused Rust nightly toolchains | dated `nightly-YYYY-MM-DD-*`, superseded by a newer nightly, not default/active/overridden | `rustup toolchain uninstall` |
+| Claude Code temp folders (`/private/tmp/claude-<uid>`) | idle 12 hours and no process holds a file in them; idle Xcode build folders are offered on their own when only the rest of the session is in use | moved to the Trash |
 | Git worktrees in `~/GitHub`, `~/Developer`, `~/src`, `~/code`, `~/projects` (or `$WARDEN_ROOTS`), including one extra folder down and leftovers `git worktree list` knows about (`/tmp`, `~/.codex/worktrees`, …) | every commit is on the remote, idle 3 days, and the PR is merged, closed or stale | uncommitted changes backed up, then `git worktree remove` (the branch stays) |
-| Developer caches (npm, npx, Gradle caches and wrapper, Xcode DerivedData, iOS DeviceSupport, CocoaPods, Homebrew, pip, Yarn, Go build and module caches, Bun, pnpm, conda pkgs, uv, Maven, pub, Playwright, Hugging Face, Firebase emulators) | over 100 MB freeable and not in use | deleted (each tool rebuilds it) |
+| Inactive project dependencies (`node_modules`, `Pods`, `.venv`/`venv`, `.next`, `target`, Gradle `build`) inside git repos under project roots | repo idle 7 days and nothing running in it, over 100 MB, the file that rebuilds it is there, no git-tracked files or git checkouts inside | deleted (rebuilt by the package/build manager) |
+| Developer & temp caches (npm, npx, Gradle, Xcode DerivedData, iOS DeviceSupport, CocoaPods, Homebrew, pip, Yarn, Go build/module/temp caches, Bun, pnpm, conda pkgs, uv, Maven, pub, Playwright, Hugging Face, Firebase emulators, Bazel, clang modules, Cursor sandbox/caches, VS Code VSIXs, Chrome cache, dotslash, Claude Desktop cache, Node, MongoDB binaries, Electron, node-gyp) | over 100 MB freeable and not in use | deleted (each tool rebuilds it) |
 
 It also reports load, swap and free disk, and warns when they are out of line.
 
 ## Safety
 
 - **Nothing in use.** Before each action warden takes a fresh `lsof` and
-  refuses any folder a process holds. If `lsof` fails, nothing is cleaned.
-- **Allowlists, not denylists.** Deletes only hit the listed cache folders;
-  Trash only works inside the Claude temp folder; worktree removal only for
-  linked worktrees whose main repo is inside a project root. Symlinked targets
-  are refused. Folder walks skip `.git` and cap how many files they stat, so a
-  scan cannot pin the Mac.
+  refuses any folder a process holds. If `lsof` fails or is cut short, nothing
+  is cleaned. Project dependencies need the whole repo to be free. Idle times
+  are checked again too.
+- **Allowlists, not denylists.** Deletes only hit the listed cache folders,
+  verified temp caches (Bazel, Cursor sandbox, clang modules, stale `go-build*`), and
+  marker-verified untracked dependency directories inside git repos under your
+  project roots; Trash only works inside the Claude temp folder; worktree
+  removal only for linked worktrees whose main repo is inside a project root.
+  Tool-managed cleanups (Docker images/build cache, superseded Simulator
+  runtimes, old Rust nightlies) re-verify their allowlist right before acting.
+  Symlinked targets are refused. Folder walks skip `.git` and cap how many files
+  they stat, so a scan cannot pin the Mac.
 - **Same process, or nothing.** A process is stopped only if its pid still has
   the same owner and command line as when you picked it.
 - **Unpushed work stays.** Worktrees with commits that are not on the remote
@@ -95,8 +105,10 @@ It also reports load, swap and free disk, and warns when they are out of line.
   its links are inside the folder.
 
 Open:
-- APFS clones (uv's default on macOS, pnpm's first choice) are not detected,
-  so those caches can show more than a delete frees.
+- If `simctl`, `rustup` or the Docker endpoint cannot be read, those items are
+  left out of the scan without a note.
+- Files cloned only within one folder count as shared, so that folder can show
+  less than a delete frees.
 - A project's own `pyproject.toml` can set uv's `link-mode`; only the
   environment variable and the user and system `uv.toml` are checked.
 - `UV_LINK_MODE` is read from warden's own environment. The menu bar app and

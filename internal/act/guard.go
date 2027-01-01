@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/ceydaakin/warden/internal/detect"
 	"github.com/ceydaakin/warden/internal/finding"
@@ -35,7 +36,7 @@ func resolve(p string) (string, error) {
 }
 
 // allowedPath is the allowlist per action. Anything not matched is refused.
-func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Action, p string) error {
+func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Action, p string, of *detect.OpenFiles, ofErr error) error {
 	if st, err := os.Lstat(p); err != nil {
 		return refuse("%s does not exist", p)
 	} else if st.Mode()&os.ModeSymlink != 0 {
@@ -47,16 +48,33 @@ func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Act
 	}
 	switch a {
 	case finding.Delete:
+		if st, err := os.Lstat(p); err != nil || !st.IsDir() {
+			return refuse("%s is not a directory", p)
+		}
 		for _, c := range detect.CacheDirs {
 			if cp, err := filepath.EvalSymlinks(filepath.Join(h.Home, c.Rel)); err == nil && cp == rp {
 				return nil
 			}
 		}
+		for _, c := range detect.TempCaches {
+			if realDirMatches(c.Path(h), rp) {
+				return nil
+			}
+		}
+		if detect.IsGoBuildTempDir(h, rp) {
+			return stillIdle(h, rp, detect.GoBuildMinIdle)
+		}
+		if repoRoot, relPath, ok := detect.IsAllowedDepDir(roots, rp); ok {
+			if st, why := detect.CheckDepDir(ctx, h, roots, repoRoot, relPath, of, ofErr); st != finding.Cleanable {
+				return refuse("%s: %s", p, why)
+			}
+			return nil
+		}
 		return refuse("%s is not a known cache folder", p)
 	case finding.Trash:
 		base, err := filepath.EvalSymlinks(h.ClaudeTmp())
 		if err == nil && strictlyUnder(rp, base) {
-			return nil
+			return stillIdle(h, rp, detect.ScratchMinIdle)
 		}
 		return refuse("%s is not inside the Claude temp folder", p)
 	case finding.WorktreeRemove:
@@ -83,6 +101,29 @@ func allowedPath(ctx context.Context, h *sys.Host, roots []string, a finding.Act
 		return refuse("%s is not a worktree of a repo inside a project root", p)
 	}
 	return refuse("action %s does not take a path", a)
+}
+
+// stillIdle refuses a folder written to since the scan, e.g. while the user was
+// reading the prompt.
+func stillIdle(h *sys.Host, p string, min time.Duration) error {
+	if detect.IdleFor(h, p) < min {
+		return refuse("%s was used again after the scan", p)
+	}
+	return nil
+}
+
+// realDirMatches reports whether allowed is a real folder (not a symlink)
+// that resolves to rp. A symlinked allowlist entry never lets its target in.
+func realDirMatches(allowed, rp string) bool {
+	if allowed == "" {
+		return false
+	}
+	st, err := os.Lstat(allowed)
+	if err != nil || !st.IsDir() || st.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	ap, err := filepath.EvalSymlinks(allowed)
+	return err == nil && ap == rp
 }
 
 func strictlyUnder(p, base string) bool {

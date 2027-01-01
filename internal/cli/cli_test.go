@@ -148,3 +148,17 @@ func TestScanPromptShowsTotal(t *testing.T) {
 		t.Fatalf("prompt lacks %q:\n%s", want, out)
 	}
 }
+
+func TestActionLabelsExpanded(t *testing.T) {
+	cases := map[finding.Action]string{
+		finding.DockerImagePrune:   "prune unused Docker images",
+		finding.DockerBuilderPrune: "prune Docker build cache",
+		finding.SimRuntimeDelete:   "delete old simulator runtime",
+		finding.RustupUninstall:    "uninstall old Rust toolchain",
+	}
+	for act, want := range cases {
+		if got := actionLabel(act); got != want {
+			t.Errorf("actionLabel(%q) = %q, want %q", act, got, want)
+		}
+	}
+}
